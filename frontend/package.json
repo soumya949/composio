@@ -1,0 +1,10 @@
+{
+  "name": "openbox-composio-control-plane",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "python -m uvicorn backend.main:app --host 127.0.0.1 --port 5173 --reload",
+    "start": "python -m uvicorn backend.main:app --host 127.0.0.1 --port 5173"
+  }
+}

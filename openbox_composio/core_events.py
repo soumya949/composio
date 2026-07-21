@@ -1,0 +1,51 @@
+"""Composio governance event mapping to OpenBox Core lifecycle labels."""
+
+from __future__ import annotations
+
+CORE_WORKFLOW_STARTED = "WorkflowStarted"
+CORE_WORKFLOW_COMPLETED = "WorkflowCompleted"
+CORE_SIGNAL_RECEIVED = "SignalReceived"
+CORE_ACTIVITY_STARTED = "ActivityStarted"
+CORE_ACTIVITY_COMPLETED = "ActivityCompleted"
+
+_BEFORE_STAGES = frozenset({
+    "session.creating",
+    "tools.discovering",
+    "tool.before_execute",
+    "auth.before_use",
+    "sandbox.before_execute",
+    "trigger.before_create",
+    "mcp.before_tool_call",
+    "output.before_return",
+})
+
+_AFTER_STAGES = frozenset({
+    "session.created",
+    "tools.discovered",
+    "tool.after_execute",
+    "auth.after_use",
+    "sandbox.after_execute",
+    "trigger.after_create",
+    "mcp.after_tool_call",
+})
+
+
+def composio_stage_to_core_event_type(stage: str) -> str:
+    """Map a Composio-specific stage to an OpenBox Core lifecycle event type."""
+    if stage == "session.creating":
+        return CORE_WORKFLOW_STARTED
+    if stage == "trigger.received":
+        return CORE_SIGNAL_RECEIVED
+    if stage in _BEFORE_STAGES:
+        return CORE_ACTIVITY_STARTED
+    return CORE_ACTIVITY_COMPLETED
+
+
+def is_before_stage(stage: str) -> bool:
+    """Return True if this stage is the 'before' half of a governance pair."""
+    return stage in _BEFORE_STAGES
+
+
+def is_after_stage(stage: str) -> bool:
+    """Return True if this stage is the 'after' half of a governance pair."""
+    return stage in _AFTER_STAGES
