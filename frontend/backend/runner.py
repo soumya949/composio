@@ -53,6 +53,21 @@ class WorkflowRunner:
             session_options["manage_connections"] = True
         elif toolkit == "slack":
             session_options["manage_connections"] = True
+        elif toolkit == "notion":
+            auth_config_id = os.getenv("NOTION_AUTH_CONFIG_ID")
+            if auth_config_id:
+                session_options["auth_configs"] = {"notion": auth_config_id}
+            session_options["manage_connections"] = True
+        elif toolkit == "googlesheets":
+            auth_config_id = os.getenv("GOOGLESHEETS_AUTH_CONFIG_ID")
+            if auth_config_id:
+                session_options["auth_configs"] = {"googlesheets": auth_config_id}
+            session_options["manage_connections"] = True
+        elif toolkit == "jira":
+            auth_config_id = os.getenv("JIRA_AUTH_CONFIG_ID")
+            if auth_config_id:
+                session_options["auth_configs"] = {"jira": auth_config_id}
+            session_options["manage_connections"] = True
 
         session = self.sdk.sessions.create(user_id=user_id, **session_options)
         snapshot = {
@@ -173,6 +188,18 @@ _DEFAULT_TOOLS: dict[str, list[str]] = {
     "slack": [
         "SLACK_LIST_ALL_CHANNELS",
         "SLACK_SEND_MESSAGE",
+    ],
+    "notion": [
+        "NOTION_FETCH_ALL_BLOCK_CONTENTS",
+        "NOTION_CREATE_NOTION_PAGE",
+    ],
+    "googlesheets": [
+        "GOOGLESHEETS_BATCH_GET",
+        "GOOGLESHEETS_BATCH_UPDATE",
+    ],
+    "jira": [
+        "JIRA_CREATE_ISSUE",
+        "JIRA_ADD_COMMENT",
     ],
 }
 
