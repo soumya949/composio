@@ -37,6 +37,7 @@ from openbox_langgraph.activity_context_binding import (
 )
 from openbox_langgraph.client import GovernanceClient
 from openbox_langgraph.config import get_global_config, merge_config
+from openbox_langgraph.span_processor import ActivitySpanCollector
 from openbox_langgraph.core_runtime import create_core_runtime, get_trace_registry
 from openbox_langgraph.errors import (
     ApprovalExpiredError,
@@ -345,11 +346,12 @@ class OpenBoxLangGraphHandler:
             "tool_type_map": opts.tool_type_map or {},
         })
 
-        # Legacy in-repo hook governance (and its WorkflowSpanProcessor body
-        # buffer) has been removed — base openbox_core instrumentation is the
-        # only hook runtime. The attribute is retained (always None) so any
-        # external subclass touching it degrades gracefully rather than
-        # AttributeError-ing.
+        # The base runtime owns hook governance, while this collector owns the
+        # lifecycle evidence attached to LangGraph ActivityStarted/Completed.
+        self._span_collector = ActivitySpanCollector(
+            [get_global_config().api_url] if get_global_config().api_url else None
+        )
+        # Retain the historical attribute for external subclasses.
         self._span_processor = None
 
         # Ownership channel for the pure-LangChain-Core callback (C1). Created
@@ -390,6 +392,9 @@ class OpenBoxLangGraphHandler:
                 agent_private_key=gc.agent_private_key,
                 extra_ignored_urls={gc.api_url} if gc.api_url else None,
             )
+            provider = getattr(getattr(self._core_runtime, "_instrumentation_manager", None), "_provider", None)
+            if provider is not None:
+                provider.add_span_processor(self._span_collector)
             self._client = GovernanceClient(
                 api_url=gc.api_url,
                 api_key=gc.api_key,
@@ -1674,6 +1679,8 @@ class OpenBoxLangGraphHandler:
                 token = otel_context.attach(otel_trace.set_span_in_context(tool_span))
                 trace_id = tool_span.get_span_context().trace_id
                 if trace_id:
+                    self._span_collector.bind_trace(trace_id, event_run_id)
+                    self._span_collector.capture(tool_span)
                     # Trace-only registration into the base runtime's private
                     # trace registry — never a ContextVar bind (see
                     # activity_context_binding module docstring).
@@ -1745,6 +1752,7 @@ class OpenBoxLangGraphHandler:
                 if buf.otel_token is not None:
                     otel_context.detach(buf.otel_token)
                 buf.otel_span.end()
+                self._span_collector.capture(buf.otel_span)
                 # Update the same trace-id binding to the COMPLETED activity
                 # identity for the brief window a completion hook could still
                 # resolve it, then unregister — the trace's underlying OTel

@@ -150,11 +150,13 @@ def _analyze_shell_command(command: str | None, fallback: str | None) -> dict[st
     source = (command or fallback or "").lower()
     findings = [pattern for pattern in _DANGEROUS_SHELL_COMMANDS if pattern in source]
     risk = "critical" if findings else "high"
-    intent = "execute_shell"
+    intent = "execute_code"
     if any(token in source for token in ("rm", "delete", "remove", "drop")):
         intent = "delete"
     elif any(token in source for token in ("curl", "wget", "nc", "netcat", "/dev/tcp", "/dev/udp")):
         intent = "network"
+    elif any(token in source for token in ("cat ", "chmod", "chown", "cp ", "mv ", "touch ", "mkdir", "ls ", "/etc/", "/.ssh/", "/.aws/")):
+        intent = "filesystem"
     return {
         "type": "shell",
         "intent": intent,
@@ -219,7 +221,9 @@ def _analyze_python_code(code: str | None, command: str | None) -> dict[str, Any
     if any(token in source.lower() for token in ("rm", "remove", "delete", "rmtree", "unlink")):
         intent = "delete"
     elif any(token in source.lower() for token in ("requests", "httpx", "urllib", "socket", "urlopen")):
-        intent = "network"
+        intent = "external_api"
+    elif sensitive_paths or any(token in source.lower() for token in ("open(", "pathlib", "shutil", "os.path", "os.listdir", "os.makedirs")):
+        intent = "filesystem"
 
     return {
         "type": "python",

@@ -41,7 +41,7 @@ These require configured OpenBox policies/dashboard expectations or third-party 
 | 9 | Event deduplication missing | Closed locally | Optional dedup implemented and tested, including same-stage different-input preservation. |
 | 10 | Context/trace correlation basic | Closed locally for SDK payloads | Trace IDs, audit logs, session/multi-agent/task queue/tool type enrichment implemented and tested. Full OTel/dashboard tree validation remains external. |
 | 11 | Config surface too small | Closed locally | `skip_stages`, event-family send toggles, `tool_type_map`, `session_id`, `multi_agent_session_id`, `task_queue`, and `deduplicate_events` implemented. |
-| 12 | Test coverage thin | Closed locally for identified behaviors | Test count increased to 37, covering verdicts, guardrails, HITL, async, fail-closed, golden payload, public exports, config, wrappers, dedup, and LangGraph helper. |
+| 12 | Test coverage thin | Closed locally for identified behaviors | Test count increased to 45, covering verdicts, guardrails, HITL, async, fail-closed, golden payload, public exports, config, wrappers, dedup, sandbox, meta-tools, and LangGraph helper. |
 | 13 | Framework runtime wrapping difference | Closed by product-specific helper | Added `get_governed_langgraph_tools(...)` convenience helper instead of copying full LangGraph graph runtime. |
 | 14 | OTel hook governance for arbitrary HTTP/DB/file | Intentionally out of product scope | PRD scope is Composio governance. Composio SDK now emits Core-compatible payloads and local audit traces; arbitrary non-Composio user-code instrumentation should remain with LangGraph/OpenBox core instrumentation. |
 | 15 | Packaging/release metadata minimal | Closed locally | Added `CHANGELOG.md`, `SECURITY.md`, `RELEASE_CHECKLIST.md`, compatibility docs, CI, examples, and `.gitignore`. |
@@ -107,6 +107,8 @@ Implemented config controls:
 - `tool_type_map`
 - `session_id`
 - `multi_agent_session_id`
+- `agent_id`
+- `parent_agent_id`
 - `task_queue`
 - `deduplicate_events`
 - `send_session_events`
@@ -129,7 +131,7 @@ py -m pytest
 Result:
 
 ```text
-37 passed
+45 passed
 ```
 
 Live validation already performed earlier with provided `.env` credentials:

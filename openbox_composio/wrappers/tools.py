@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from typing import Any
 
 from openbox_composio.governance import OpenBoxGovernanceAdapter
 from openbox_composio.meta_tools import classify_meta_tool_action, is_meta_tool
-from openbox_composio.output import govern_output
+from openbox_composio.output import _safe_output, govern_output
 from openbox_composio.risk import classify_tool_action, inspect_sandbox_payload, is_sandbox_tool
 from openbox_composio.types import GovernanceEvent, GovernanceStage
 
@@ -62,7 +63,8 @@ class GovernedTools:
                 input=payload,
                 output={"count": _safe_len(tools)},
                 parent_event_id=event.event_id,
-            )
+            ),
+            fire_and_forget=True,
         )
         return tools
 
@@ -98,7 +100,25 @@ class GovernedTools:
         )
         self._governance.evaluate_and_enforce(event)
 
-        response = self._tools.execute(slug, arguments, **kwargs)
+        _t0 = time.perf_counter()
+        # Correlate real OTel spans with this governed activity (no session_id available here)
+        activity_token = self._governance.trace_collector.begin_activity(
+            None,
+            None,
+            event.event_id,
+        )
+        try:
+            response = self._tools.execute(slug, arguments, **kwargs)
+        finally:
+            self._governance.trace_collector.end_activity(activity_token)
+        _latency_ms = (time.perf_counter() - _t0) * 1000
+
+        # Collect real OTel spans and submit as separate hook events.
+        # OpenBox Core rejects spans embedded in lifecycle events.
+        import json as _json
+        collected_spans = self._governance.trace_collector.get_spans(None, event.event_id) or []
+        collected_spans = _json.loads(_json.dumps(collected_spans, default=str))
+
         after_event = GovernanceEvent(
             stage=after_stage,
             event_type="tools.executed",
@@ -109,9 +129,13 @@ class GovernedTools:
             risk=risk,
             input={"slug": slug, "arguments": arguments},
             output=_safe_output(response),
+            latency_ms=round(_latency_ms, 2),
             parent_event_id=event.event_id,
         )
-        self._governance.evaluate(after_event)
+        self._governance.evaluate(after_event, fire_and_forget=True)
+
+        if collected_spans:
+            self._governance.submit_hook_spans(after_event, collected_spans)
         return govern_output(
             response,
             governance=self._governance,
@@ -135,7 +159,7 @@ class GovernedTools:
             event_type="tools.proxy",
             user_id=user_id,
             workspace_id=self._workspace_id,
-            intent="proxy",
+            intent="external_api",
             risk="high",
             input={"endpoint": endpoint, "method": method, **kwargs},
         )
@@ -147,13 +171,13 @@ class GovernedTools:
             event_type="tools.proxy.completed",
             user_id=user_id,
             workspace_id=self._workspace_id,
-            intent="proxy",
+            intent="external_api",
             risk="high",
             input={"endpoint": endpoint, "method": method, **kwargs},
             output=_safe_output(response),
             parent_event_id=event.event_id,
         )
-        self._governance.evaluate(after_event)
+        self._governance.evaluate(after_event, fire_and_forget=True)
         return govern_output(
             response,
             governance=self._governance,
@@ -189,7 +213,7 @@ def emit_after_modifier_event(
         input={"arguments": arguments},
         output=_safe_output(payload),
     )
-    governance.evaluate(event)
+    governance.evaluate(event, fire_and_forget=True)
     return govern_output(
         payload,
         governance=governance,
@@ -274,17 +298,6 @@ def _extract_tool_call(payload: Any) -> tuple[str | None, dict[str, Any]]:
     )
     arguments = getattr(payload, "arguments", None) or getattr(payload, "args", None) or {}
     return str(slug) if slug else None, arguments if isinstance(arguments, dict) else {}
-
-
-def _safe_output(value: Any) -> dict[str, Any]:
-    if isinstance(value, dict):
-        return value
-    if hasattr(value, "model_dump"):
-        dumped = value.model_dump()
-        return dumped if isinstance(dumped, dict) else {"value": dumped}
-    if hasattr(value, "__dict__"):
-        return dict(value.__dict__)
-    return {"repr": repr(value)}
 
 
 def _safe_len(value: Any) -> int | None:

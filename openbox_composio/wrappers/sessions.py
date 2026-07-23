@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from openbox_composio.governance import OpenBoxGovernanceAdapter
@@ -13,8 +14,8 @@ from openbox_composio.risk import (
     is_sandbox_tool,
 )
 from openbox_composio.types import GovernanceEvent, GovernanceStage
+from openbox_composio.output import _safe_output
 from openbox_composio.wrappers.session_tools import get_governed_session_tools
-from openbox_composio.wrappers.tools import _safe_output
 
 
 def wrap_session(
@@ -23,7 +24,9 @@ def wrap_session(
     governance: OpenBoxGovernanceAdapter,
     workspace_id: str | None,
     user_id: str | None,
+    toolkit: str | None = None,
     parent_event_id: str | None = None,
+    workflow_id: str | None = None,
 ) -> "GovernedSession":
     """Wrap a raw Composio session so all session methods are governed."""
     return GovernedSession(
@@ -31,7 +34,9 @@ def wrap_session(
         governance=governance,
         workspace_id=workspace_id,
         user_id=user_id,
+        toolkit=toolkit,
         parent_event_id=parent_event_id,
+        workflow_id=workflow_id,
     )
 
 
@@ -45,14 +50,18 @@ class GovernedSession:
         governance: OpenBoxGovernanceAdapter,
         user_id: str | None,
         workspace_id: str | None,
+        toolkit: str | None = None,
         parent_event_id: str | None = None,
+        workflow_id: str | None = None,
     ) -> None:
         self._session = session
         self._governance = governance
         self._user_id = user_id
         self._workspace_id = workspace_id
+        self._toolkit = toolkit
         self._session_id = _extract_session_id(session)
         self._parent_event_id = parent_event_id
+        self._workflow_id = workflow_id
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._session, name)
@@ -75,6 +84,7 @@ class GovernedSession:
             workspace_id=self._workspace_id,
             user_id=self._user_id,
             session_id=self._session_id,
+            toolkit=self._toolkit,
             args=args,
             kwargs=kwargs,
             parent_event_id=self._parent_event_id,
@@ -88,7 +98,8 @@ class GovernedSession:
             session_id=self._session_id,
             user_id=self._user_id,
             workspace_id=self._workspace_id,
-            intent="authenticate",
+            toolkit=toolkit,
+            intent="administrative",
             risk="medium",
             input={"toolkit": toolkit, **kwargs},
             parent_event_id=self._parent_event_id,
@@ -102,12 +113,14 @@ class GovernedSession:
                 session_id=self._session_id,
                 user_id=self._user_id,
                 workspace_id=self._workspace_id,
-                intent="authenticate",
+                toolkit=toolkit,
+                intent="administrative",
                 risk="medium",
                 input={"toolkit": toolkit, **kwargs},
                 output=_safe_output(response),
                 parent_event_id=event.event_id,
-            )
+            ),
+            fire_and_forget=True,
         )
         return response
 
@@ -119,6 +132,7 @@ class GovernedSession:
             session_id=self._session_id,
             user_id=self._user_id,
             workspace_id=self._workspace_id,
+            toolkit=self._toolkit,
             intent="read",
             risk="low",
             input={"args": list(args), **kwargs},
@@ -133,12 +147,14 @@ class GovernedSession:
                 session_id=self._session_id,
                 user_id=self._user_id,
                 workspace_id=self._workspace_id,
+                toolkit=self._toolkit,
                 intent="read",
                 risk="low",
                 input={"args": list(args), **kwargs},
                 output=_safe_output(response),
                 parent_event_id=event.event_id,
-            )
+            ),
+            fire_and_forget=True,
         )
         return response
 
@@ -179,7 +195,8 @@ class GovernedSession:
                 input={"query": query, **kwargs},
                 output=_safe_output(response),
                 parent_event_id=event.event_id,
-            )
+            ),
+            fire_and_forget=True,
         )
         return response
 
@@ -191,7 +208,7 @@ class GovernedSession:
             session_id=self._session_id,
             user_id=self._user_id,
             workspace_id=self._workspace_id,
-            intent="proxy",
+            intent="external_api",
             risk="high",
             input={"endpoint": endpoint, "method": method, **kwargs},
             parent_event_id=self._parent_event_id,
@@ -205,19 +222,20 @@ class GovernedSession:
                 session_id=self._session_id,
                 user_id=self._user_id,
                 workspace_id=self._workspace_id,
-                intent="proxy",
+                intent="external_api",
                 risk="high",
                 input={"endpoint": endpoint, "method": method, **kwargs},
                 output=_safe_output(response),
                 parent_event_id=event.event_id,
-            )
+            ),
+            fire_and_forget=True,
         )
         return response
 
     def update(self, **kwargs: Any) -> Any:
         """Govern session update."""
         event = GovernanceEvent(
-            stage=GovernanceStage.SESSION_CREATING,
+            stage=GovernanceStage.SESSION_UPDATING,
             event_type="session.update",
             session_id=self._session_id,
             user_id=self._user_id,
@@ -231,7 +249,7 @@ class GovernedSession:
         response = self._session.update(**kwargs)
         self._governance.evaluate(
             GovernanceEvent(
-                stage=GovernanceStage.SESSION_CREATED,
+                stage=GovernanceStage.SESSION_UPDATED,
                 event_type="session.update.completed",
                 session_id=self._session_id,
                 user_id=self._user_id,
@@ -241,14 +259,15 @@ class GovernedSession:
                 input=kwargs,
                 output=_safe_output(response),
                 parent_event_id=event.event_id,
-            )
+            ),
+            fire_and_forget=True,
         )
         return response
 
     def delete(self) -> Any:
         """Govern session deletion."""
         event = GovernanceEvent(
-            stage=GovernanceStage.SESSION_CREATING,
+            stage=GovernanceStage.SESSION_DELETING,
             event_type="session.delete",
             session_id=self._session_id,
             user_id=self._user_id,
@@ -262,7 +281,7 @@ class GovernedSession:
         response = self._session.delete()
         self._governance.evaluate(
             GovernanceEvent(
-                stage=GovernanceStage.SESSION_CREATED,
+                stage=GovernanceStage.SESSION_DELETED,
                 event_type="session.delete.completed",
                 session_id=self._session_id,
                 user_id=self._user_id,
@@ -272,7 +291,8 @@ class GovernedSession:
                 input={},
                 output=_safe_output(response),
                 parent_event_id=event.event_id,
-            )
+            ),
+            fire_and_forget=True,
         )
         return response
 
@@ -308,30 +328,94 @@ class GovernedSession:
             session_id=self._session_id,
             user_id=self._user_id,
             workspace_id=self._workspace_id,
+            toolkit=self._toolkit,
             tool_slug=slug,
             intent=intent,
             risk=risk,
             input=input_payload,
             parent_event_id=self._parent_event_id,
+            workflow_id=self._workflow_id,
         )
         self._governance.evaluate_and_enforce(event)
-        response = run_method()
+
+        _t0 = time.perf_counter()
+        activity_token = self._governance.trace_collector.begin_activity(
+            self._session_id,
+            self._workflow_id,
+            event.event_id,
+        )
+        try:
+            response = run_method()
+        finally:
+            self._governance.trace_collector.end_activity(activity_token)
+        _latency_ms = (time.perf_counter() - _t0) * 1000
+
+        # Collect real OTel spans produced during the tool call and submit
+        # them as separate hook events (ActivityStarted + hook_trigger=true).
+        # OpenBox Core rejects spans embedded in lifecycle events
+        # (ACTIVITY_COMPLETED_WITH_SPANS validation rule).
+        import json as _json
+
+        collected_spans = (
+            self._governance.trace_collector.get_spans(
+                self._session_id,
+                event.event_id,
+            )
+            if self._session_id
+            else []
+        )
+        collected_spans = _json.loads(_json.dumps(collected_spans, default=str))
+
+        after_event = GovernanceEvent(
+            stage=after_stage,
+            event_type=f"{event_type}.completed",
+            session_id=self._session_id,
+            user_id=self._user_id,
+            workspace_id=self._workspace_id,
+            toolkit=self._toolkit,
+            tool_slug=slug,
+            intent=intent,
+            risk=risk,
+            input={"slug": slug, "arguments": arguments, **kwargs},
+            output=None,
+            latency_ms=round(_latency_ms, 2),
+            parent_event_id=event.event_id,
+            workflow_id=self._workflow_id,
+        )
+        self._governance.evaluate(after_event, sync_dispatch=True)
+
+        # Submit spans as hook events after the lifecycle event so OpenBox
+        # can correlate them with the activity.
+        if collected_spans:
+            self._governance.submit_hook_spans(after_event, collected_spans)
+        return response
+
+    def close(self) -> None:
+        """Close the governed session and send WorkflowCompleted.
+
+        Mirrors n8n postExecute and Airbyte close() — seals the workflow
+        so the dashboard shows the full lifecycle.
+        """
         self._governance.evaluate(
             GovernanceEvent(
-                stage=after_stage,
-                event_type=f"{event_type}.completed",
+                stage=GovernanceStage.SESSION_CLOSING,
+                event_type="session.close",
                 session_id=self._session_id,
                 user_id=self._user_id,
                 workspace_id=self._workspace_id,
-                tool_slug=slug,
-                intent=intent,
-                risk=risk,
-                input={"slug": slug, "arguments": arguments, **kwargs},
-                output=_safe_output(response),
-                parent_event_id=event.event_id,
-            )
+                toolkit=self._toolkit,
+                intent="administrative",
+                risk="low",
+                input={"session_id": self._session_id},
+                output={"status": "completed"},
+                parent_event_id=self._parent_event_id,
+                workflow_id=self._workflow_id,
+            ),
+            sync_dispatch=True,
         )
-        return response
+        # Clean up session from span processor
+        if self._session_id:
+            self._governance.trace_collector.close_session(self._session_id)
 
 
 class GovernedSessions:
@@ -355,20 +439,30 @@ class GovernedSessions:
         self,
         session: Any,
         user_id: str | None,
+        toolkit: str | None = None,
         parent_event_id: str | None = None,
+        workflow_id: str | None = None,
     ) -> GovernedSession:
         return wrap_session(
             session,
             governance=self._governance,
             workspace_id=self._workspace_id,
             user_id=user_id,
+            toolkit=toolkit,
             parent_event_id=parent_event_id,
+            workflow_id=workflow_id,
         )
 
     def create(self, *, user_id: str, **kwargs: Any) -> GovernedSession:
         """Govern session creation before delegating to Composio."""
+        import uuid as _uuid
+
         payload = {"user_id": user_id, **kwargs}
         intent, risk = classify_session_create(payload)
+        # Pre-generate a workflow_id so WorkflowStarted and later
+        # WorkflowCompleted share the same ID. Uses full UUID to match
+        # the format OpenBox Core expects (see n8n/Airbyte SDKs).
+        wf_id = str(_uuid.uuid4())
         event = GovernanceEvent(
             stage=GovernanceStage.SESSION_CREATING,
             event_type="session.create",
@@ -377,26 +471,28 @@ class GovernedSessions:
             intent=intent,
             risk=risk,
             input=payload,
+            workflow_id=wf_id,
         )
-        self._governance.evaluate_and_enforce(event)
+        # sync_dispatch ensures WorkflowStarted arrives at Core before any
+        # ActivityStarted events (mirrors n8n preExecute await).
+        result = self._governance.evaluate(event, sync_dispatch=True)
+        self._governance.enforce(result, session_id=None)
 
         session = self._sessions.create(user_id=user_id, **kwargs)
         session_id = _extract_session_id(session)
-        self._governance.evaluate(
-            GovernanceEvent(
-                stage=GovernanceStage.SESSION_CREATED,
-                event_type="session.created",
-                session_id=session_id,
-                user_id=user_id,
-                workspace_id=self._workspace_id,
-                intent=intent,
-                risk=risk,
-                input=payload,
-                output={"session_id": session_id},
-                parent_event_id=event.event_id,
+        toolkit = kwargs.get("toolkits")
+        if isinstance(toolkit, list) and toolkit:
+            toolkit = toolkit[0]
+        # Register session in span processor — mirrors n8n sessions.set(sessionId, ...)
+        if session_id:
+            self._governance.trace_collector.register_session(
+                session_id, workflow_type=str(toolkit or "ComposioSession")
             )
-        )
-        return self._wrap_session(session, user_id=user_id, parent_event_id=event.event_id)
+        # NOTE: WorkflowCompleted is NOT sent here. The workflow stays open
+        # so tool ActivityStarted/Completed events can attach. WorkflowCompleted
+        # is sent when the session is explicitly closed (mirrors n8n postExecute
+        # and Airbyte close()).
+        return self._wrap_session(session, user_id=user_id, toolkit=toolkit, parent_event_id=event.event_id, workflow_id=wf_id)
 
     def use(self, session_id: str, **kwargs: Any) -> GovernedSession:
         """Govern session reuse."""
@@ -411,7 +507,11 @@ class GovernedSessions:
         )
         self._governance.evaluate_and_enforce(event)
         session = self._sessions.use(session_id, **kwargs)
-        user_id = _extract_session_id(session) or session_id
+        user_id = kwargs.get("user_id")
+        # Register session in span processor for reuse path too
+        self._governance.trace_collector.register_session(
+            session_id, workflow_type="ComposioSession"
+        )
         self._governance.evaluate(
             GovernanceEvent(
                 stage=GovernanceStage.SESSION_CREATED,
@@ -423,11 +523,13 @@ class GovernedSessions:
                 input={"session_id": session_id, **kwargs},
                 output={"session_id": session_id},
                 parent_event_id=event.event_id,
-            )
+            ),
+            fire_and_forget=True,
         )
         return self._wrap_session(
             session,
             user_id=user_id,
+            toolkit=None,
             parent_event_id=event.event_id,
         )
 
@@ -443,7 +545,10 @@ class GovernedSessions:
             input={"session_id": session_id, **kwargs},
         )
         self._governance.evaluate_and_enforce(event)
-        return self._sessions.delete(session_id, **kwargs)
+        result = self._sessions.delete(session_id, **kwargs)
+        # Clear session from span processor — mirrors n8n sessions.delete + abortedExecutions.delete
+        self._governance.trace_collector.close_session(session_id)
+        return result
 
 
 def _extract_session_id(session: Any) -> str | None:

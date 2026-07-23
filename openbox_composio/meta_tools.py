@@ -78,7 +78,7 @@ def _classify_manage_connections(args: dict[str, Any]) -> tuple[str, str, dict[s
     toolkits = args.get("toolkits") or args.get("apps") or []
     auth_config_id = args.get("auth_config_id") or args.get("authConfigId")
     # Initiating an auth flow or connection is authentication-class.
-    return "authenticate", "medium", {
+    return "administrative", "medium", {
         "toolkits": toolkits,
         "auth_config_id": auth_config_id,
     }

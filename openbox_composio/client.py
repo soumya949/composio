@@ -178,6 +178,11 @@ class OpenBoxComposio:
         """Return governed Composio toolkit operations."""
         if self.composio is None:
             raise AttributeError("toolkits")
+        if not hasattr(self.composio, "toolkits"):
+            raise AttributeError(
+                "The installed Composio client does not expose a 'toolkits' attribute. "
+                "Upgrade composio or use sdk.composio directly."
+            )
         return GovernedToolkits(
             self.composio.toolkits,
             governance=self.governance,

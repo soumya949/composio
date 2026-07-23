@@ -40,6 +40,7 @@ def govern_output(
 
 
 def _safe_output(value: Any) -> dict[str, Any]:
+    """Coerce any value to a JSON-safe dict for governance event payloads."""
     if isinstance(value, dict):
         return value
     if hasattr(value, "model_dump"):

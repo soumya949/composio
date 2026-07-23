@@ -522,32 +522,43 @@ def test_golden_core_payload_shape() -> None:
         trace_id="trace-1",
     )
 
-    assert event.to_core_payload() == {
-        "event_id": "event-1",
-        "event_type": "SignalReceived",
-        "stage": "trigger.received",
-        "session_id": None,
-        "user_id": "user",
-        "workspace_id": None,
-        "toolkit": None,
-        "tool_slug": None,
-        "intent": None,
-        "risk": None,
-        "input": {"event": "push"},
-        "output": None,
-        "trace_id": "trace-1",
-        "parent_event_id": None,
-        "metadata": {},
-        "composio_event_type": "trigger.received",
-        "composio_stage": "trigger.received",
-        "source": "workflow-telemetry",
-        "workflow_id": "trace-1",
-        "run_id": "trace-1",
-        "workflow_type": "ComposioRun",
-        "task_queue": "composio",
-        "activity_id": "event-1",
-        "activity_type": "trigger.received",
-    }
+    payload = event.to_core_payload()
+
+    # ── Core lifecycle fields ──────────────────────────────────────────
+    assert payload["event_type"] == "SignalReceived"
+    assert payload["workflow_id"] == "trace-1"
+    assert payload["run_id"] == "trace-1"
+    assert payload["workflow_type"] == "ComposioRun"
+    assert payload["task_queue"] == "composio"
+    assert payload["source"] == "workflow-telemetry"
+    assert payload["activity_id"] == "event-1"
+    assert payload["activity_type"] == "trigger.received"
+    assert payload["status"] == "started"
+    assert payload["hook_trigger"] is False
+
+    # ── Input / output ─────────────────────────────────────────────────
+    assert payload["activity_input"] == [{"event": "push"}]
+    assert "activity_output" not in payload  # None stripped
+
+    # ── Composio context ───────────────────────────────────────────────
+    assert payload["event_id"] == "event-1"
+    assert payload["trace_id"] == "trace-1"
+    assert payload["composio_event_type"] == "trigger.received"
+    assert payload["composio_stage"] == "trigger.received"
+    assert payload["user_id"] == "user"
+    # spans and span_count are NOT in lifecycle payloads — they go in hook events
+    assert "span_count" not in payload
+    assert "spans" not in payload
+
+    # ── Stripped None fields ───────────────────────────────────────────
+    for key in ("session_id", "workspace_id", "toolkit", "tool_slug",
+                "intent", "risk", "parent_event_id", "cost",
+                "duration_ms", "activity_output"):
+        assert key not in payload, f"{key} should have been stripped (None)"
+
+    # ── Timestamp present ──────────────────────────────────────────────
+    assert "timestamp" in payload
+    assert payload["timestamp"].endswith("Z")
 
 
 def test_fail_closed_fake_client_error_propagates() -> None:

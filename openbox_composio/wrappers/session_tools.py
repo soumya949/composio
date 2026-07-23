@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 from openbox_composio.governance import OpenBoxGovernanceAdapter
-from openbox_composio.output import govern_output
 from openbox_composio.types import GovernanceEvent, GovernanceStage
 from openbox_composio.wrappers.tools import compose_governance_modifiers
 
@@ -17,6 +16,7 @@ def get_governed_session_tools(
     workspace_id: str | None,
     user_id: str | None,
     session_id: str | None,
+    toolkit: str | None = None,
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
     parent_event_id: str | None = None,
@@ -28,6 +28,7 @@ def get_governed_session_tools(
         session_id=session_id,
         user_id=user_id,
         workspace_id=workspace_id,
+        toolkit=toolkit,
         intent="read",
         risk="low",
         input={"args": list(args), **kwargs},
@@ -48,22 +49,15 @@ def get_governed_session_tools(
         session_id=session_id,
         user_id=user_id,
         workspace_id=workspace_id,
+        toolkit=toolkit,
         intent="read",
         risk="low",
         input={"args": list(args), **kwargs},
         output={"count": _safe_len(tools)},
         parent_event_id=event.event_id,
     )
-    governance.evaluate(after_event)
-    return govern_output(
-        tools,
-        governance=governance,
-        event_type="session.tools.output",
-        workspace_id=workspace_id,
-        user_id=user_id,
-        session_id=session_id,
-        parent_event_id=after_event.event_id,
-    )
+    governance.evaluate(after_event, fire_and_forget=True)
+    return tools
 
 
 def _safe_len(value: Any) -> int | None:

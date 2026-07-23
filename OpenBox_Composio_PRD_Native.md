@@ -162,7 +162,9 @@ tool names.
   Financial        Critical
   Administrative   Critical
   Execute Code     Critical
+  Execute Multiple Medium
   Filesystem       High
+  Network          Critical
   External API     Medium
 
 Policies are applied to intent categories, allowing new tools to inherit
@@ -221,7 +223,7 @@ sdk = OpenBoxComposio(
     composio_api_key="COMPOSIO_API_KEY",
 )
 
-toolset = sdk.wrap(toolset)
+sdk.wrap(composio_client)
 ```
 
 ------------------------------------------------------------------------

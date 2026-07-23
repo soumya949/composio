@@ -55,7 +55,7 @@ from openbox_langgraph.langgraph_handler import (
 
 # OTel exports (required dependency)
 from openbox_langgraph.otel_setup import setup_opentelemetry_for_governance
-from openbox_langgraph.span_processor import WorkflowSpanProcessor
+from openbox_langgraph.span_processor import ActivitySpanCollector, WorkflowSpanProcessor
 from openbox_langgraph.tracing import create_span, traced
 from openbox_langgraph.types import (
     DEFAULT_HITL_CONFIG,
@@ -94,6 +94,7 @@ __all__ = [
     "ApprovalRejectedError",
     "ApprovalResponse",
     "ApprovalTimeoutError",
+    "ActivitySpanCollector",
     "GovernanceBlockedError",
     "GovernanceClient",
     "GovernanceConfig",

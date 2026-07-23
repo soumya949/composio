@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from openbox_composio.governance import OpenBoxGovernanceAdapter
+from openbox_composio.output import _safe_output
 from openbox_composio.types import GovernanceEvent, GovernanceStage
 
 
@@ -70,7 +71,8 @@ class GovernedAuthResource:
                     input={"args": list(args), "kwargs": kwargs},
                     output=_safe_output(response),
                     parent_event_id=event.event_id,
-                )
+                ),
+                fire_and_forget=True,
             )
             return response
 
@@ -82,18 +84,9 @@ def _classify_auth_method(method_name: str) -> tuple[str, str]:
     if any(token in name for token in ("delete", "revoke", "disable")):
         return "administrative", "critical"
     if any(token in name for token in ("initiate", "link", "wait_for_connection", "connect", "authorize")):
-        return "authenticate", "medium"
+        return "administrative", "medium"
     if any(token in name for token in ("create", "update", "patch", "enable")):
         return "administrative", "critical"
     return "read", "low"
 
 
-def _safe_output(value: Any) -> dict[str, Any]:
-    if isinstance(value, dict):
-        return value
-    if hasattr(value, "model_dump"):
-        dumped = value.model_dump()
-        return dumped if isinstance(dumped, dict) else {"value": dumped}
-    if hasattr(value, "__dict__"):
-        return dict(value.__dict__)
-    return {"repr": repr(value)}

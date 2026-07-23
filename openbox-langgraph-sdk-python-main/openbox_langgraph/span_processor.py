@@ -6,7 +6,7 @@ remains for callers that import the historical LangGraph SDK surface directly.
 
 import logging
 import threading
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from .types import Verdict, WorkflowSpanBuffer
 
@@ -14,6 +14,87 @@ if TYPE_CHECKING:
     from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
 
 _logger = logging.getLogger(__name__)
+
+
+class ActivitySpanCollector:
+    """Collect OTel spans by activity trace for lifecycle event payloads."""
+
+    def __init__(self, ignored_url_prefixes: list[str] | None = None) -> None:
+        self._ignored_url_prefixes = tuple(ignored_url_prefixes or ())
+        self._trace_to_activity: dict[int, str] = {}
+        self._spans: dict[str, dict[str, dict[str, Any]]] = {}
+        self._lock = threading.Lock()
+
+    def _ignored(self, span: Any) -> bool:
+        attributes = getattr(span, "attributes", None) or {}
+        url = attributes.get("http.url") or attributes.get("url.full")
+        return bool(url and any(str(url).startswith(prefix) for prefix in self._ignored_url_prefixes))
+
+    def bind_trace(self, trace_id: int, activity_id: str) -> None:
+        if not trace_id or not activity_id:
+            return
+        with self._lock:
+            self._trace_to_activity[trace_id] = activity_id
+            self._spans.setdefault(activity_id, {})
+
+    def unbind_trace(self, trace_id: int) -> None:
+        with self._lock:
+            self._trace_to_activity.pop(trace_id, None)
+
+    def capture(self, span: Any) -> None:
+        if self._ignored(span):
+            return
+        context = getattr(span, "context", None) or getattr(span, "get_span_context", lambda: None)()
+        trace_id = getattr(context, "trace_id", 0)
+        with self._lock:
+            activity_id = self._trace_to_activity.get(trace_id)
+        if not activity_id:
+            return
+        try:
+            from openbox_core.contracts.otel_spans import from_otel_span
+
+            started = from_otel_span(span, stage="started")
+            completed = from_otel_span(span, stage="completed")
+        except Exception:
+            _logger.debug("Could not serialize OTel span for activity %s", activity_id, exc_info=True)
+            return
+        span_id = started.get("span_id") or completed.get("span_id")
+        if not span_id:
+            return
+        with self._lock:
+            self._spans.setdefault(activity_id, {})[span_id] = {
+                "started": started,
+                "completed": completed,
+            }
+
+    def get_spans(self, activity_id: str | None, *, completed: bool = False) -> list[dict[str, Any]]:
+        if not activity_id:
+            return []
+        with self._lock:
+            entries = list(self._spans.get(activity_id, {}).values())
+        stage = "completed" if completed else "started"
+        return [entry[stage] for entry in entries]
+
+    def clear_activity(self, activity_id: str | None) -> None:
+        if not activity_id:
+            return
+        with self._lock:
+            self._spans.pop(activity_id, None)
+            stale = [trace_id for trace_id, aid in self._trace_to_activity.items() if aid == activity_id]
+            for trace_id in stale:
+                del self._trace_to_activity[trace_id]
+
+    def on_start(self, span: Any, parent_context: Any = None) -> None:
+        return None
+
+    def on_end(self, span: Any) -> None:
+        self.capture(span)
+
+    def shutdown(self) -> None:
+        return None
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        return True
 
 
 class WorkflowSpanProcessor:

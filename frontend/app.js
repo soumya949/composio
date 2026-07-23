@@ -46,6 +46,19 @@ async function runWorkflow(){
     navigate('overview');
   }catch(e){setStatus(e.message,true);}
 }
+async function endSession(){
+  if(!currentSession){setStatus('No active session to end');return;}
+  setStatus('Ending session...');
+  try{
+    const res=await api(`/sessions/${currentSession.session_id}`,{method:"DELETE"});
+    $('#workflow-state').textContent='Session ended';
+    $('#workflow-sub').textContent='WorkflowCompleted sent to OpenBox';
+    if(res.audit){currentRun=currentRun||{};currentRun.audit=res.audit;currentRun.event_count=res.event_count;renderTree();renderActivity();renderPayload();}
+    setStatus(`Session ${currentSession.session_id} ended — WorkflowCompleted sent`);
+    currentSession=null;
+    updateEnvPill(false);
+  }catch(e){setStatus(e.message,true);}
+}
 function renderRun(){
   if(!currentRun)return;
   const messages=currentRun.messages||[];
@@ -101,7 +114,7 @@ function renderSheetsUpdate(output){const r=output?.response||output?.data?.resp
 function renderJiraIssue(output){const issue=output?.data?.issue||output?.issue||output?.data||output;const key=issue?.key||issue?.id||'';const summary=issue?.fields?.summary||issue?.summary||'';const url=issue?.self?issue.self.replace('rest/api/2/issue','browse/'+key):issue?.url||'';$('#tree').insertAdjacentHTML('afterbegin',`<div class="tree-node completed"><span class="node-badge">ISSUE</span><div class="node-title">Created Jira issue</div><div class="node-meta"><strong>${key}</strong>${summary?` · ${summary}`:''}${url?` · <a href="${url}" target="_blank" rel="noopener">Open in Jira</a>`:''}</div></div>`);}
 function renderJiraComment(output){const comment=output?.data?.comment||output?.comment||output?.data||output;const id=comment?.id||'';const body=comment?.body||comment?.content||'';const text=typeof body==='string'?body.slice(0,100):(body?.content?.[0]?.content?.[0]?.text||'');$('#tree').insertAdjacentHTML('afterbegin',`<div class="tree-node completed"><span class="node-badge">COMMENT</span><div class="node-title">Added Jira comment</div><div class="node-meta"><strong>#${id}</strong>${text?` · ${text}`:''}</div></div>`);}
 
-function bindControls(){document.addEventListener('click',event=>{const card=event.target.closest('[data-tool]');if(card)selectTool(card.dataset.tool);});bindClick('#create-session-btn',createSession);bindClick('#check-connection-btn',checkConnection);bindClick('#run-btn',runWorkflow);bindClick('#activity-run',()=>{navigate('overview');runWorkflow();});bindClick('#copy-payload',()=>navigator.clipboard?.writeText($('#payload-json').textContent));bindClick('#reset-btn',()=>{currentSession=null;currentRun=null;$('#run-id').textContent='-';$('#run-label').textContent='No run selected';$('#workflow-state').textContent='Ready';$('#workflow-sub').textContent='Waiting for a run';$('#event-count').textContent='0';$('#span-count').textContent='0';$('#verdict').textContent='-';$('#verdict-sub').textContent='No decision yet';$('#tree').innerHTML='<div class="empty-state"><div class="empty-icon">⌁</div><strong>Run a workflow to populate the trace</strong><span>Every lifecycle event and span will appear here.</span></div>';updateEnvPill(false);setStatus('Reset');});bindChange('#toolkit-select',e=>{selectedToolkit=e.target.value;renderToolkits();});}
+function bindControls(){document.addEventListener('click',event=>{const card=event.target.closest('[data-tool]');if(card)selectTool(card.dataset.tool);});bindClick('#create-session-btn',createSession);bindClick('#check-connection-btn',checkConnection);bindClick('#run-btn',runWorkflow);bindClick('#end-session-btn',endSession);bindClick('#activity-run',()=>{navigate('overview');runWorkflow();});bindClick('#copy-payload',()=>navigator.clipboard?.writeText($('#payload-json').textContent));bindClick('#reset-btn',()=>{currentSession=null;currentRun=null;$('#run-id').textContent='-';$('#run-label').textContent='No run selected';$('#workflow-state').textContent='Ready';$('#workflow-sub').textContent='Waiting for a run';$('#event-count').textContent='0';$('#span-count').textContent='0';$('#verdict').textContent='-';$('#verdict-sub').textContent='No decision yet';$('#tree').innerHTML='<div class="empty-state"><div class="empty-icon">⌁</div><strong>Run a workflow to populate the trace</strong><span>Every lifecycle event and span will appear here.</span></div>';updateEnvPill(false);setStatus('Reset');});bindChange('#toolkit-select',e=>{selectedToolkit=e.target.value;renderToolkits();});}
 
 async function init(){bindNavigation();bindControls();try{await loadConfig();renderToolkits();}catch(err){console.error('Config load failed',err);setStatus(err.message||'Unable to load config',true);}}
 

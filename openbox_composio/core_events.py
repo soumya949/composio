@@ -9,7 +9,8 @@ CORE_ACTIVITY_STARTED = "ActivityStarted"
 CORE_ACTIVITY_COMPLETED = "ActivityCompleted"
 
 _BEFORE_STAGES = frozenset({
-    "session.creating",
+    "session.updating",
+    "session.deleting",
     "tools.discovering",
     "tool.before_execute",
     "auth.before_use",
@@ -20,7 +21,8 @@ _BEFORE_STAGES = frozenset({
 })
 
 _AFTER_STAGES = frozenset({
-    "session.created",
+    "session.updated",
+    "session.deleted",
     "tools.discovered",
     "tool.after_execute",
     "auth.after_use",
@@ -30,10 +32,20 @@ _AFTER_STAGES = frozenset({
 })
 
 
+_WORKFLOW_STAGES = frozenset({
+    "session.creating",
+    "session.closing",
+    "session.deleting",
+    "session.deleted",
+})
+
+
 def composio_stage_to_core_event_type(stage: str) -> str:
     """Map a Composio-specific stage to an OpenBox Core lifecycle event type."""
     if stage == "session.creating":
         return CORE_WORKFLOW_STARTED
+    if stage == "session.closing":
+        return CORE_WORKFLOW_COMPLETED
     if stage == "trigger.received":
         return CORE_SIGNAL_RECEIVED
     if stage in _BEFORE_STAGES:
@@ -49,3 +61,8 @@ def is_before_stage(stage: str) -> bool:
 def is_after_stage(stage: str) -> bool:
     """Return True if this stage is the 'after' half of a governance pair."""
     return stage in _AFTER_STAGES
+
+
+def is_workflow_stage(stage: str) -> bool:
+    """Return True if this stage maps to a workflow-level event (WorkflowStarted/Completed)."""
+    return stage in _WORKFLOW_STAGES

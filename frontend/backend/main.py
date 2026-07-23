@@ -95,6 +95,17 @@ def check_connection(session_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.delete("/api/sessions/{session_id}")
+def end_session(session_id: str) -> dict[str, Any]:
+    """Explicitly end a governed session — sends WorkflowCompleted to OpenBox."""
+    try:
+        return runner.end_session(session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/tools/execute")
 def execute_tool(payload: ToolExecuteRequest) -> dict[str, Any]:
     """Execute one explicitly selected governed Composio tool."""

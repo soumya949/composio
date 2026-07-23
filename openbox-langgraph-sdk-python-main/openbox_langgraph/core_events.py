@@ -99,6 +99,11 @@ def to_envelope(event: LangChainGovernanceEvent) -> EventEnvelope:
     # so an explicit empty task_queue never becomes an unintended wire delta.
     extra["task_queue"] = event.task_queue or "langgraph"
 
+    # Spans are NOT forwarded on lifecycle events — OpenBox Core rejects
+    # ActivityCompleted with spans (ACTIVITY_COMPLETED_WITH_SPANS) and any
+    # lifecycle event carrying spans without hook_trigger=true
+    # (HOOK_TRIGGER_FALSE). Spans must be sent as separate hook events.
+
     if wire_label in ("ActivityCompleted",) and event.event_type in _ACTIVITY_COMPLETED_LABELS:
         # Plain ActivityCompleted via the dedicated factory — guarantees
         # hook_trigger=False and spans=() by construction, never a hook().

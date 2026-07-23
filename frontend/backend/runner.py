@@ -116,12 +116,37 @@ class WorkflowRunner:
                     redirect_url = results[toolkit].get("redirect_url")
                 raise ConnectionPendingError(toolkit, redirect_url) from exc
             raise
+        # Session stays live — WorkflowCompleted is only sent on explicit end_session.
         audit = _safe_json(self.sdk.audit_log()[before_count:])
         return {
             "session_id": _extract_session_id(session),
             "tool_slug": tool_slug,
             "arguments": arguments or {},
             "output": _safe_json(output),
+            "audit": audit,
+            "event_count": len(audit),
+        }
+
+    def end_session(self, session_id: str) -> dict[str, Any]:
+        """Explicitly close a governed session — sends WorkflowCompleted to OpenBox.
+
+        This is the ONLY place WorkflowCompleted is sent. The session stays live
+        across multiple tool executions and workflow runs until the user explicitly
+        terminates it.
+        """
+        session = self._get_session(session_id)
+        before_count = len(self.sdk.audit_log())
+        if hasattr(session, 'close'):
+            try:
+                session.close()
+            except Exception:
+                pass
+        # Remove from in-memory store
+        _SESSIONS.pop(session_id, None)
+        audit = _safe_json(self.sdk.audit_log()[before_count:])
+        return {
+            "session_id": session_id,
+            "status": "completed",
             "audit": audit,
             "event_count": len(audit),
         }
@@ -137,6 +162,8 @@ class WorkflowRunner:
         model = ChatOpenAI(model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"))
         agent = create_react_agent(model=model, tools=tools)
         response = agent.invoke({"messages": [{"role": "user", "content": prompt}]})
+
+        # Session stays live — WorkflowCompleted is only sent on explicit end_session.
 
         messages: list[dict[str, Any]] = []
         for msg in response.get("messages", []):
