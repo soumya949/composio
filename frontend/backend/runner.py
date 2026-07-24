@@ -29,6 +29,8 @@ class WorkflowRunner:
         self.sdk = OpenBoxComposio(
             provider=LanggraphProvider(),
             agent_name="openbox-composio-control-plane",
+            hitl_enabled=True,
+            hitl_poll_interval_ms=3000,
         )
 
     def list_sessions(self) -> list[dict[str, Any]]:

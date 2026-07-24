@@ -21,6 +21,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from frontend.backend.runner import WorkflowRunner, ConnectionPendingError
+from openbox_composio.exceptions import (
+    GovernanceBlockedError,
+    GovernanceHaltError,
+    GovernanceApprovalRequiredError,
+    GuardrailsValidationError,
+)
 
 APP_DIR = Path(__file__).resolve().parent
 FRONTEND_DIR = APP_DIR.parent
@@ -109,6 +115,7 @@ def end_session(session_id: str) -> dict[str, Any]:
 @app.post("/api/tools/execute")
 def execute_tool(payload: ToolExecuteRequest) -> dict[str, Any]:
     """Execute one explicitly selected governed Composio tool."""
+    before_count = len(runner.sdk.audit_log())
     try:
         return runner.execute_tool(payload.session_id, payload.tool_slug, payload.arguments)
     except ValueError as exc:
@@ -120,6 +127,46 @@ def execute_tool(payload: ToolExecuteRequest) -> dict[str, Any]:
             "redirect_url": exc.redirect_url,
             "message": f"Click the link to connect {exc.toolkit}, then retry.",
         }
+    except GovernanceBlockedError as exc:
+        audit = runner.sdk.audit_log()[before_count:]
+        return JSONResponse({
+            "governance_blocked": True,
+            "verdict": "BLOCK",
+            "tool_slug": payload.tool_slug,
+            "reason": str(exc),
+            "audit": audit,
+            "event_count": len(audit),
+        }, status_code=200)
+    except GovernanceHaltError as exc:
+        audit = runner.sdk.audit_log()[before_count:]
+        return JSONResponse({
+            "governance_blocked": True,
+            "verdict": "HALT",
+            "tool_slug": payload.tool_slug,
+            "reason": str(exc),
+            "audit": audit,
+            "event_count": len(audit),
+        }, status_code=200)
+    except GovernanceApprovalRequiredError as exc:
+        audit = runner.sdk.audit_log()[before_count:]
+        return JSONResponse({
+            "governance_blocked": True,
+            "verdict": "REQUIRE_APPROVAL",
+            "tool_slug": payload.tool_slug,
+            "reason": str(exc),
+            "audit": audit,
+            "event_count": len(audit),
+        }, status_code=200)
+    except GuardrailsValidationError as exc:
+        audit = runner.sdk.audit_log()[before_count:]
+        return JSONResponse({
+            "governance_blocked": True,
+            "verdict": "GUARDRAILS_FAILED",
+            "tool_slug": payload.tool_slug,
+            "reason": str(exc),
+            "audit": audit,
+            "event_count": len(audit),
+        }, status_code=200)
     except Exception as exc:
         traceback.print_exc()
         raise HTTPException(status_code=400, detail=str(exc)) from exc

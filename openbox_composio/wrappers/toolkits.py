@@ -46,9 +46,9 @@ class GovernedToolkits:
                 risk=risk,
                 input=input_payload,
             )
-            self._governance.evaluate_and_enforce(event)
+            self._governance.enforce_gate(event)
             response = method(*args, **kwargs)
-            self._governance.evaluate(
+            self._governance.send_telemetry(
                 GovernanceEvent(
                     stage=GovernanceStage.TOOLS_DISCOVERED,
                     event_type=f"toolkits.{method_name}.completed",
@@ -59,7 +59,6 @@ class GovernedToolkits:
                     output=_safe_output(response),
                     parent_event_id=event.event_id,
                 ),
-                fire_and_forget=True,
             )
             return response
 

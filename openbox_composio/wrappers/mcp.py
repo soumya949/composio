@@ -41,9 +41,9 @@ class GovernedMCP:
                 risk=risk,
                 input={"args": list(args), "kwargs": kwargs},
             )
-            self._governance.evaluate_and_enforce(event)
+            self._governance.enforce_gate(event, orphan_close=True)
             response = method(*args, **kwargs)
-            self._governance.evaluate(
+            self._governance.send_telemetry(
                 GovernanceEvent(
                     stage=GovernanceStage.MCP_AFTER_TOOL_CALL,
                     event_type=f"mcp.{method_name}.completed",
@@ -54,7 +54,6 @@ class GovernedMCP:
                     output=_safe_output(response),
                     parent_event_id=event.event_id,
                 ),
-                fire_and_forget=True,
             )
             return response
 

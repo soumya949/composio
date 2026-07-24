@@ -144,11 +144,23 @@ Live validation already performed earlier with provided `.env` credentials:
 - sandbox governance attempt for `COMPOSIO_REMOTE_BASH_TOOL`
 - local audit log correlation
 
+Live `REQUIRE_APPROVAL` validation (manually confirmed against a real OpenBox policy and dashboard approval action):
+
+- Configured an OpenBox policy rule returning `REQUIRE_APPROVAL` for a specific GitHub tool slug.
+- Confirmed the SDK polls the real approval endpoint every `hitl_poll_interval_ms` until a terminal verdict is returned.
+- Confirmed approving the request in the OpenBox dashboard resumes execution and returns the real tool output.
+- Confirmed rejecting the request returns a blocked response with an appropriate reason.
+
+Three bugs were found and fixed during this validation:
+
+- Approval polling used the wrong `workflow_id`/`activity_id` fallbacks, so an approved request could never resolve. Fixed to poll using the session ID and the exact `event.event_id` that the before-stage event was recorded under.
+- A policy `BLOCK`/`HALT` verdict was closing the entire OpenBox workflow (`WorkflowFailed`), which made OpenBox reject all subsequent tool calls in the same Composio session with "Session is no longer active" instead of re-evaluating them against policy. Fixed so only the blocked activity closes; the session/workflow stays open until the caller explicitly ends the session.
+- `_resolve_maybe_awaitable` silently dropped the approval-polling coroutine and returned `None` when called from inside a running event loop (e.g. under FastAPI), which could have produced an `AttributeError` instead of the resolved verdict. Fixed to run the coroutine on a dedicated thread with its own event loop.
+
 ## Remaining External Validation Checklist
 
 These are not currently in-repo gaps, but should be completed before an enterprise release:
 
-- Configure an OpenBox policy that returns `REQUIRE_APPROVAL` and validate the approval polling loop against the real approval endpoint.
 - Configure an OpenBox guardrail policy that redacts output and validate returned redaction against the dashboard.
 - Confirm dashboard rendering for Composio Core-compatible lifecycle events.
 - Validate Composio modifiers across LangGraph, direct tools, session tools, MCP, and multiple toolkits.

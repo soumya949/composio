@@ -15,7 +15,13 @@ from openbox_composio.exceptions import (
     GuardrailsValidationError,
 )
 from openbox_composio.observability import TraceCollector
-from openbox_composio.types import GovernanceDecision, GovernanceEvent, GovernanceResult
+from openbox_composio.types import (
+    GovernanceDecision,
+    GovernanceEvent,
+    GovernanceResult,
+    GovernanceStage,
+    TurnIdentity,
+)
 
 
 class OpenBoxGovernanceAdapter:
@@ -113,6 +119,162 @@ class OpenBoxGovernanceAdapter:
             self.trace_collector.record_transport_failure()
             raise
 
+    def enforce_gate(
+        self,
+        event: GovernanceEvent,
+        *,
+        turn: TurnIdentity | None = None,
+        orphan_close: bool = False,
+    ) -> GovernanceResult:
+        """Evaluate + enforce a start-stage gate (mirrors TS SDK enforceGate).
+
+        Blocking: evaluates the event synchronously, drives approval if needed,
+        and raises on BLOCK/HALT. On a block, closes the workflow (sends
+        WorkflowFailed) and optionally sends an orphan failed completion before
+        rethrowing, so telemetry is never lost on a blocked run.
+
+        Args:
+            event: The before-stage governance event to evaluate.
+            turn: Optional turn identity for workflow correlation. When provided,
+                workflow_failed and orphan_close events use its workflow_id/run_id.
+            orphan_close: When True, sends a failed ActivityCompleted with the
+                same activity_id before rethrowing (mirrors TS SDK tool-call
+                orphan close pattern).
+        """
+        self.trace_collector.clear_aborted(event.session_id)
+        event.metadata.setdefault("dedupe_key", event.event_id)
+        try:
+            result = self.evaluate(event, sync_dispatch=True)
+        except Exception as exc:
+            self._close_workflow(event, turn, _to_error_info(exc))
+            if orphan_close:
+                self._send_orphan_completion(event, turn, _to_error_info(exc))
+            raise
+
+        if (
+            result.decision == GovernanceDecision.REQUIRE_APPROVAL
+            and self.config.hitl_enabled
+        ):
+            result = self.wait_for_approval(event, result, turn=turn)
+
+        if result.decision in (
+            GovernanceDecision.BLOCK,
+            GovernanceDecision.HALT,
+        ):
+            error_info = _to_error_info_from_result(result)
+            if orphan_close:
+                self._send_orphan_completion(event, turn, error_info)
+
+        self.enforce(result, session_id=event.session_id)
+        return result
+
+    def send_telemetry(
+        self,
+        event: GovernanceEvent,
+        *,
+        turn: TurnIdentity | None = None,
+    ) -> GovernanceResult | None:
+        """Best-effort telemetry send (mirrors TS SDK sendTelemetry).
+
+        Never enforces, never throws for a governance verdict. Returns the
+        GovernanceResult (so a caller can stash/inspect a verdict) or None on
+        any evaluate-level failure (network/API, malformed body).
+
+        A telemetry-only BLOCK/HALT/REQUIRE_APPROVAL verdict is returned for
+        the caller to stash/log — never thrown after work ran.
+        """
+        try:
+            return self.evaluate(event, fire_and_forget=True)
+        except Exception:
+            return None
+
+    def _close_workflow(
+        self,
+        event: GovernanceEvent,
+        turn: TurnIdentity | None,
+        error: dict[str, Any],
+    ) -> None:
+        """Send WorkflowFailed and mark the turn closed, once.
+
+        Called by enforce_gate BEFORE it rethrows a block, so workflow-closure
+        telemetry is never lost on a blocked run (afterAgent does not run after
+        a throw). Mirrors TS SDK closeWorkflow.
+        """
+        if turn is not None and turn.workflow_closed:
+            return
+        if turn is not None:
+            turn.workflow_closed = True
+        failed_event = GovernanceEvent(
+            stage=GovernanceStage.WORKFLOW_FAILED,
+            event_type="workflow.failed",
+            session_id=event.session_id,
+            user_id=event.user_id,
+            workspace_id=event.workspace_id,
+            workflow_id=turn.workflow_id if turn else event.workflow_id,
+            trace_id=turn.run_id if turn else event.trace_id,
+            metadata={"error": error, **event.metadata},
+        )
+        self._enrich_event(failed_event)
+        try:
+            _sync_post_event(self.config, failed_event, self.trace_collector, timeout=5.0)
+        except Exception:
+            pass
+
+    def _send_orphan_completion(
+        self,
+        event: GovernanceEvent,
+        turn: TurnIdentity | None,
+        error: dict[str, Any],
+    ) -> None:
+        """Send a failed ActivityCompleted with the same activity_id.
+
+        Mirrors the TS SDK's orphan close pattern: on a stop verdict at the
+        start gate, close the orphan started row with a failed same-id
+        completion so OpenBox Core sees a complete activity lifecycle.
+        """
+        from openbox_composio.core_events import is_after_stage
+
+        after_stage = self._after_stage_for(event.stage)
+        orphan_event = GovernanceEvent(
+            stage=after_stage,
+            event_type=f"{event.event_type}.failed",
+            session_id=event.session_id,
+            user_id=event.user_id,
+            workspace_id=event.workspace_id,
+            tool_slug=event.tool_slug,
+            toolkit=event.toolkit,
+            intent=event.intent,
+            risk=event.risk,
+            input=event.input,
+            output=None,
+            parent_event_id=event.event_id,
+            workflow_id=turn.workflow_id if turn else event.workflow_id,
+            trace_id=turn.run_id if turn else event.trace_id,
+            metadata={"error": error, **event.metadata},
+        )
+        self._enrich_event(orphan_event)
+        try:
+            _sync_post_event(self.config, orphan_event, self.trace_collector, timeout=5.0)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _after_stage_for(stage: GovernanceStage | str) -> GovernanceStage:
+        """Map a before-stage to its after-stage counterpart."""
+        stage_str = str(stage)
+        mapping = {
+            "tool.before_execute": GovernanceStage.TOOL_AFTER_EXECUTE,
+            "sandbox.before_execute": GovernanceStage.SANDBOX_AFTER_EXECUTE,
+            "auth.before_use": GovernanceStage.AUTH_AFTER_USE,
+            "trigger.before_create": GovernanceStage.TRIGGER_AFTER_CREATE,
+            "mcp.before_tool_call": GovernanceStage.MCP_AFTER_TOOL_CALL,
+            "output.before_return": GovernanceStage.OUTPUT_BEFORE_RETURN,
+            "tools.discovering": GovernanceStage.TOOLS_DISCOVERED,
+            "session.updating": GovernanceStage.SESSION_UPDATED,
+            "session.deleting": GovernanceStage.SESSION_DELETED,
+        }
+        return mapping.get(stage_str, GovernanceStage.TOOL_AFTER_EXECUTE)
+
     async def evaluate_async(self, event: GovernanceEvent) -> GovernanceResult:
         """Async variant of `evaluate` for event-loop based applications."""
         if self._should_skip(event):
@@ -208,16 +370,26 @@ class OpenBoxGovernanceAdapter:
             if tool_type:
                 openbox_config["tool_type"] = tool_type
 
-    def evaluate_and_enforce(self, event: GovernanceEvent) -> GovernanceResult:
-        """Evaluate and enforce in one call."""
-        result = self.evaluate(event)
-        if (
-            result.decision == GovernanceDecision.REQUIRE_APPROVAL
-            and self.config.hitl_enabled
-        ):
-            result = self.wait_for_approval(event, result)
-        self.enforce(result, session_id=event.session_id)
-        return result
+    def evaluate_and_enforce(
+        self,
+        event: GovernanceEvent,
+        *,
+        turn: TurnIdentity | None = None,
+        orphan_close: bool = False,
+    ) -> GovernanceResult:
+        """Evaluate and enforce in one call (mirrors TS SDK enforceGate pattern).
+
+        Uses sync_dispatch=True so the real verdict is received before
+        tool execution.  If OpenBox is unreachable the transport-error
+        fallback in evaluate() still returns ALLOW (fail-open), so
+        tools are not broken when governance is unavailable.
+
+        When ``turn`` is provided, workflow closure (WorkflowFailed) and orphan
+        completion events are sent on a block/halt before rethrowing.
+        When ``orphan_close=True``, also sends a failed ActivityCompleted with
+        the same activity_id (mirrors TS SDK tool-call orphan close).
+        """
+        return self.enforce_gate(event, turn=turn, orphan_close=orphan_close)
 
     def submit_span(self, span: dict[str, Any]) -> None:
         """Send a span to the OpenBox spans endpoint (mirrors n8n submitSpan)."""
@@ -268,14 +440,36 @@ class OpenBoxGovernanceAdapter:
         thread.start()
         self._bg_threads.append(thread)
 
-    async def evaluate_and_enforce_async(self, event: GovernanceEvent) -> GovernanceResult:
-        """Async evaluate and enforce in one call."""
-        result = await self.evaluate_async(event)
+    async def evaluate_and_enforce_async(
+        self,
+        event: GovernanceEvent,
+        *,
+        turn: TurnIdentity | None = None,
+        orphan_close: bool = False,
+    ) -> GovernanceResult:
+        """Async evaluate and enforce in one call (mirrors TS SDK enforceGate)."""
+        try:
+            result = await self.evaluate_async(event)
+        except Exception as exc:
+            self._close_workflow(event, turn, _to_error_info(exc))
+            if orphan_close:
+                self._send_orphan_completion(event, turn, _to_error_info(exc))
+            raise
+
         if (
             result.decision == GovernanceDecision.REQUIRE_APPROVAL
             and self.config.hitl_enabled
         ):
-            result = await self.wait_for_approval_async(event, result)
+            result = await self.wait_for_approval_async(event, result, turn=turn)
+
+        if result.decision in (
+            GovernanceDecision.BLOCK,
+            GovernanceDecision.HALT,
+        ):
+            error_info = _to_error_info_from_result(result)
+            if orphan_close:
+                self._send_orphan_completion(event, turn, error_info)
+
         self.enforce(result, session_id=event.session_id)
         return result
 
@@ -283,26 +477,59 @@ class OpenBoxGovernanceAdapter:
         self,
         event: GovernanceEvent,
         result: GovernanceResult,
+        *,
+        turn: TurnIdentity | None = None,
     ) -> GovernanceResult:
         """Synchronously poll OpenBox until a pending approval resolves."""
-        return _resolve_maybe_awaitable(self.wait_for_approval_async(event, result))
+        resolved = _resolve_maybe_awaitable(self.wait_for_approval_async(event, result, turn=turn))
+        return resolved if resolved is not None else result
 
     async def wait_for_approval_async(
         self,
         event: GovernanceEvent,
         result: GovernanceResult,
+        *,
+        turn: TurnIdentity | None = None,
     ) -> GovernanceResult:
-        """Poll OpenBox approval endpoint until allow/block/halt is returned."""
+        """Poll OpenBox approval endpoint until allow/block/halt is returned.
+
+        Uses turn identity for workflow_id/run_id when available (mirrors TS SDK
+        approval polling that uses ObTurn's workflowId/runId). Falls back to
+        event trace_id/event_id when no turn is provided.
+
+        Implements a finite max wait (default 1 hour) so a never-approved request
+        cannot hang indefinitely — mirrors TS SDK DEFAULT_APPROVAL_MAX_WAIT_MS.
+        """
         if self._client is None:
             return result
         from openbox_langgraph.client import ApprovalPollParams
 
-        workflow_id = event.trace_id or event.event_id
-        run_id = event.parent_event_id or event.event_id
-        activity_id = result.approval_id or result.governance_event_id or event.event_id
+        workflow_id = (
+            (turn.workflow_id if turn else None)
+            or event.workflow_id
+            or event.session_id
+            or event.trace_id
+            or event.event_id
+        )
+        run_id = (
+            (turn.run_id if turn else None)
+            or event.trace_id
+            or event.parent_event_id
+            or event.event_id
+        )
+        activity_id = event.event_id
 
+        max_wait_ms = self.config.approval_max_wait_ms
+        elapsed_ms = 0.0
         while True:
             await asyncio.sleep(self.config.hitl_poll_interval_ms / 1000)
+            elapsed_ms += self.config.hitl_poll_interval_ms
+            if max_wait_ms is not None and elapsed_ms >= max_wait_ms:
+                return GovernanceResult(
+                    decision=GovernanceDecision.BLOCK,
+                    reason=f"Approval timed out after {max_wait_ms}ms.",
+                    raw={"timeout": True},
+                )
             approval = await self._client.poll_approval(
                 ApprovalPollParams(
                     workflow_id=workflow_id,
@@ -313,9 +540,15 @@ class OpenBoxGovernanceAdapter:
             if approval is None:
                 continue
             decision = _decision_from_verdict(getattr(approval, "verdict", None))
+            reason = getattr(approval, "reason", None)
+            if not reason and decision in (
+                GovernanceDecision.BLOCK,
+                GovernanceDecision.HALT,
+            ):
+                reason = "Approval rejected by user."
             resolved = GovernanceResult(
                 decision=decision,
-                reason=getattr(approval, "reason", None),
+                reason=reason,
                 approval_expiration_time=getattr(approval, "approval_expiration_time", None),
                 raw={"approval": approval},
             )
@@ -419,16 +652,28 @@ class OpenBoxGovernanceAdapter:
 
 
 def _resolve_maybe_awaitable(value: Any) -> Any:
-    """Run an awaitable from a sync context (no running loop only)."""
+    """Run an awaitable from a sync context.
+
+    When no event loop is running, uses ``asyncio.run`` directly.
+    When a loop IS running (e.g. inside an async framework's thread),
+    runs the coroutine in a fresh thread with its own loop so the
+    caller still gets the resolved value synchronously.
+    """
     if not inspect.isawaitable(value):
         return value
     try:
         asyncio.get_running_loop()
-        # Running loop — cannot block; close the coroutine and return None.
-        value.close()
-        return None
     except RuntimeError:
         return asyncio.run(value)
+    # Running loop — run in a separate thread with its own event loop.
+    import threading
+    box: list[Any] = [None]
+    def _run() -> None:
+        box[0] = asyncio.run(value)
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
+    t.join()
+    return box[0]
 
 
 async def _resolve_maybe_awaitable_async(value: Any) -> Any:
@@ -659,10 +904,15 @@ def _decision_from_verdict(verdict: Any) -> GovernanceDecision:
     value = str(getattr(verdict, "value", verdict)).lower()
     return {
         "allow": GovernanceDecision.ALLOW,
+        "approved": GovernanceDecision.ALLOW,
         "continue": GovernanceDecision.ALLOW,
         "constrain": GovernanceDecision.CONSTRAIN,
         "require_approval": GovernanceDecision.REQUIRE_APPROVAL,
         "block": GovernanceDecision.BLOCK,
+        "deny": GovernanceDecision.BLOCK,
+        "denied": GovernanceDecision.BLOCK,
+        "reject": GovernanceDecision.BLOCK,
+        "rejected": GovernanceDecision.BLOCK,
         "halt": GovernanceDecision.HALT,
         "stop": GovernanceDecision.HALT,
     }.get(value, GovernanceDecision.REQUIRE_APPROVAL)
@@ -691,3 +941,21 @@ def _parse_guardrails_result(raw: Any) -> Any:
         reasons=reasons,
         raw_logs=raw.get("raw_logs"),
     )
+
+
+def _to_error_info(exc: BaseException) -> dict[str, Any]:
+    """Convert an exception to a structured error dict (mirrors TS SDK toErrorInfo)."""
+    return {
+        "type": type(exc).__name__,
+        "message": str(exc),
+    }
+
+
+def _to_error_info_from_result(result: GovernanceResult) -> dict[str, Any]:
+    """Convert a governance block/halt result to a structured error dict."""
+    return {
+        "type": f"Governance{result.decision.value.title()}",
+        "message": result.reason or f"Governance decision: {result.decision}",
+        "policy_id": result.policy_id,
+        "risk_score": result.risk_score,
+    }

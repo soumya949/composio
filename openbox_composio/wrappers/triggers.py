@@ -37,7 +37,7 @@ class GovernedTriggers:
         user_id: str | None = None,
     ) -> dict[str, Any]:
         """Govern a received trigger payload before downstream agent execution."""
-        self._governance.evaluate_and_enforce(
+        self._governance.enforce_gate(
             GovernanceEvent(
                 stage=GovernanceStage.TRIGGER_RECEIVED,
                 event_type="trigger.received",
@@ -72,9 +72,9 @@ class GovernedTriggers:
                 risk=risk,
                 input={"args": list(args), "kwargs": kwargs},
             )
-            self._governance.evaluate_and_enforce(event)
+            self._governance.enforce_gate(event)
             response = method(*args, **kwargs)
-            self._governance.evaluate(
+            self._governance.send_telemetry(
                 GovernanceEvent(
                     stage=GovernanceStage.TRIGGER_AFTER_CREATE,
                     event_type=f"triggers.{method_name}.completed",
@@ -85,7 +85,6 @@ class GovernedTriggers:
                     output=_safe_output(response),
                     parent_event_id=event.event_id,
                 ),
-                fire_and_forget=True,
             )
             return response
 

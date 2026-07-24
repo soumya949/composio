@@ -34,7 +34,7 @@ def get_governed_session_tools(
         input={"args": list(args), **kwargs},
         parent_event_id=parent_event_id,
     )
-    governance.evaluate_and_enforce(event)
+    governance.enforce_gate(event)
 
     kwargs["modifiers"] = compose_governance_modifiers(
         kwargs.get("modifiers"),
@@ -56,7 +56,7 @@ def get_governed_session_tools(
         output={"count": _safe_len(tools)},
         parent_event_id=event.event_id,
     )
-    governance.evaluate(after_event, fire_and_forget=True)
+    governance.send_telemetry(after_event)
     return tools
 
 

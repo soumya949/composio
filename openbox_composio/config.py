@@ -32,6 +32,7 @@ class OpenBoxComposioConfig:
     agent_private_key: str | None = None
     hitl_enabled: bool = False
     hitl_poll_interval_ms: int = 5_000
+    approval_max_wait_ms: int | None = 3_600_000
     validate_openbox_config: bool = True
     skip_stages: set[str] | None = None
     tool_type_map: dict[str, str] | None = None
@@ -64,6 +65,7 @@ class OpenBoxComposioConfig:
         agent_private_key: str | None = None,
         hitl_enabled: bool | None = None,
         hitl_poll_interval_ms: int | None = None,
+        approval_max_wait_ms: int | None = None,
         validate_openbox_config: bool = True,
         load_env: bool = True,
         skip_stages: set[str] | list[str] | tuple[str, ...] | None = None,
@@ -114,6 +116,15 @@ class OpenBoxComposioConfig:
                 hitl_poll_interval_ms
                 if hitl_poll_interval_ms is not None
                 else os.getenv("OPENBOX_COMPOSIO_HITL_POLL_INTERVAL_MS", "5000")
+            ),
+            approval_max_wait_ms=(
+                approval_max_wait_ms
+                if approval_max_wait_ms is not None
+                else (
+                    int(os.getenv("OPENBOX_COMPOSIO_APPROVAL_MAX_WAIT_MS", "3600000"))
+                    if os.getenv("OPENBOX_COMPOSIO_APPROVAL_MAX_WAIT_MS", "") != ""
+                    else 3_600_000
+                )
             ),
             validate_openbox_config=validate_openbox_config,
             skip_stages=_coerce_set(skip_stages or _csv_env("OPENBOX_COMPOSIO_SKIP_STAGES")),

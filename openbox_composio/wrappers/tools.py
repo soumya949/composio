@@ -10,7 +10,7 @@ from openbox_composio.governance import OpenBoxGovernanceAdapter
 from openbox_composio.meta_tools import classify_meta_tool_action, is_meta_tool
 from openbox_composio.output import _safe_output, govern_output
 from openbox_composio.risk import classify_tool_action, inspect_sandbox_payload, is_sandbox_tool
-from openbox_composio.types import GovernanceEvent, GovernanceStage
+from openbox_composio.types import GovernanceEvent, GovernanceStage, TurnIdentity
 
 
 class GovernedTools:
@@ -42,7 +42,7 @@ class GovernedTools:
             risk="low",
             input=payload,
         )
-        self._governance.evaluate_and_enforce(event)
+        self._governance.enforce_gate(event)
 
         modifiers = kwargs.get("modifiers")
         kwargs["modifiers"] = compose_governance_modifiers(
@@ -52,7 +52,7 @@ class GovernedTools:
             user_id=user_id,
         )
         tools = self._tools.get(user_id, **kwargs)
-        self._governance.evaluate(
+        self._governance.send_telemetry(
             GovernanceEvent(
                 stage=GovernanceStage.TOOLS_DISCOVERED,
                 event_type="tools.discovered",
@@ -64,7 +64,6 @@ class GovernedTools:
                 output={"count": _safe_len(tools)},
                 parent_event_id=event.event_id,
             ),
-            fire_and_forget=True,
         )
         return tools
 
@@ -98,7 +97,7 @@ class GovernedTools:
             risk=risk,
             input=input_payload,
         )
-        self._governance.evaluate_and_enforce(event)
+        self._governance.enforce_gate(event, orphan_close=True)
 
         _t0 = time.perf_counter()
         # Correlate real OTel spans with this governed activity (no session_id available here)
@@ -111,6 +110,7 @@ class GovernedTools:
             response = self._tools.execute(slug, arguments, **kwargs)
         finally:
             self._governance.trace_collector.end_activity(activity_token)
+            self._governance.trace_collector.clear_activity(event.event_id)
         _latency_ms = (time.perf_counter() - _t0) * 1000
 
         # Collect real OTel spans and submit as separate hook events.
@@ -132,7 +132,7 @@ class GovernedTools:
             latency_ms=round(_latency_ms, 2),
             parent_event_id=event.event_id,
         )
-        self._governance.evaluate(after_event, fire_and_forget=True)
+        self._governance.send_telemetry(after_event)
 
         if collected_spans:
             self._governance.submit_hook_spans(after_event, collected_spans)
@@ -163,7 +163,7 @@ class GovernedTools:
             risk="high",
             input={"endpoint": endpoint, "method": method, **kwargs},
         )
-        self._governance.evaluate_and_enforce(event)
+        self._governance.enforce_gate(event, orphan_close=True)
 
         response = self._tools.proxy(endpoint, method, **kwargs)
         after_event = GovernanceEvent(
@@ -177,7 +177,7 @@ class GovernedTools:
             output=_safe_output(response),
             parent_event_id=event.event_id,
         )
-        self._governance.evaluate(after_event, fire_and_forget=True)
+        self._governance.send_telemetry(after_event)
         return govern_output(
             response,
             governance=self._governance,
@@ -213,7 +213,7 @@ def emit_after_modifier_event(
         input={"arguments": arguments},
         output=_safe_output(payload),
     )
-    governance.evaluate(event, fire_and_forget=True)
+    governance.send_telemetry(event)
     return govern_output(
         payload,
         governance=governance,
@@ -241,7 +241,7 @@ def compose_governance_modifiers(
         slug = tool
         arguments = params.get("arguments", {}) if isinstance(params, dict) else {}
         intent, risk = classify_tool_action(slug, arguments)
-        governance.evaluate_and_enforce(
+        governance.enforce_gate(
             GovernanceEvent(
                 stage=(
                     GovernanceStage.SANDBOX_BEFORE_EXECUTE
@@ -255,7 +255,8 @@ def compose_governance_modifiers(
                 intent=intent,
                 risk=risk,
                 input={"tool": tool, "toolkit": toolkit, "arguments": arguments},
-            )
+            ),
+            orphan_close=True,
         )
         return params
 

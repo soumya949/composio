@@ -16,6 +16,17 @@ _active_activity: contextvars.ContextVar[dict[str, Any] | None] = contextvars.Co
     "openbox_composio_active_activity", default=None
 )
 
+# Trace-to-activity map for OTel span correlation fallback.
+# Mirrors the TS SDK's ActivitySpanCollector._trace_to_activity and the
+# LangGraph SDK's WorkflowSpanProcessor._trace_to_activity — when a child
+# OTel span's trace_id doesn't match the ContextVar (e.g. asyncio.Task
+# spawns a new trace context), this map provides exact trace_id → activity
+# resolution so base instrumentation can still correlate detached spans.
+_trace_to_activity: dict[int, str] = {}
+_activity_contexts: dict[str, dict[str, Any]] = {}
+_last_activity_key: str | None = None
+_trace_lock = threading.Lock()
+
 
 class _ActivitySpanProcessor:
     """Collect real OTel spans while a governed Composio activity is active."""
@@ -44,10 +55,18 @@ class _ActivitySpanProcessor:
         _dbg = _os.environ.get("OPENBOX_DEBUG") == "1"
         activity = _active_activity.get()
         if not activity:
-            if _dbg:
-                print(f"[OpenBox Debug] _capture: no active activity for span "
-                      f"stage={stage} name={getattr(span, 'name', '?')}")
-            return
+            # Fallback: resolve via trace_id → activity_id map (mirrors TS SDK
+            # runWithCorrelation trace-map fallback for detached OTel spans).
+            activity = self._collector._resolve_activity_by_trace(span)
+            if activity is None:
+                # Single-active fallback: if exactly one activity is registered,
+                # assume the span belongs to it (mirrors LangGraph SDK fallback).
+                activity = self._collector._resolve_single_activity()
+            if not activity:
+                if _dbg:
+                    print(f"[OpenBox Debug] _capture: no active activity for span "
+                          f"stage={stage} name={getattr(span, 'name', '?')}")
+                return
         url = _span_url(span)
         if self._collector.is_openbox_url(url):
             return
@@ -188,23 +207,90 @@ class WorkflowSpanProcessor:
         workflow_id: str | None,
         activity_id: str,
     ) -> contextvars.Token:
-        """Bind the current tool activity for child OTel span correlation."""
+        """Bind the current tool activity for child OTel span correlation.
+
+        Also registers the activity in the trace-map registry so that OTel
+        spans whose trace_id doesn't match the ContextVar (e.g. detached
+        asyncio.Task spans) can still be correlated — mirrors TS SDK
+        runWithCorrelation + ActivitySpanCollector.bind_trace.
+        """
         import os as _os
         if _os.environ.get("OPENBOX_DEBUG") == "1":
             print(f"[OpenBox Debug] begin_activity: session_id={session_id} "
                   f"workflow_id={workflow_id} activity_id={activity_id} "
                   f"processor_installed={self._otel_processor is not None}")
-        return _active_activity.set(
-            {
-                "session_id": session_id,
-                "workflow_id": workflow_id or session_id,
-                "activity_id": activity_id,
-            }
-        )
+        ctx = {
+            "session_id": session_id,
+            "workflow_id": workflow_id or session_id,
+            "activity_id": activity_id,
+        }
+        global _last_activity_key
+        with _trace_lock:
+            _activity_contexts[activity_id] = ctx
+            _last_activity_key = activity_id
+        return _active_activity.set(ctx)
 
     def end_activity(self, token: contextvars.Token) -> None:
         """Release the current tool activity binding."""
         _active_activity.reset(token)
+
+    def register_trace(self, trace_id: int, activity_id: str) -> None:
+        """Register a trace_id → activity_id mapping for OTel span correlation.
+
+        Mirrors TS SDK ActivitySpanCollector.bind_trace — called when a
+        synthetic trace_id is generated for an activity scope, so child OTel
+        spans with that trace_id can be resolved to the correct activity.
+        """
+        if not trace_id or not activity_id:
+            return
+        with _trace_lock:
+            _trace_to_activity[trace_id] = activity_id
+
+    def unregister_trace(self, trace_id: int) -> None:
+        """Remove a trace_id → activity_id mapping."""
+        with _trace_lock:
+            _trace_to_activity.pop(trace_id, None)
+
+    def clear_activity(self, activity_id: str | None) -> None:
+        """Clear all trace mappings and context for an activity."""
+        if not activity_id:
+            return
+        with _trace_lock:
+            _activity_contexts.pop(activity_id, None)
+            stale = [t for t, a in _trace_to_activity.items() if a == activity_id]
+            for t in stale:
+                del _trace_to_activity[t]
+            global _last_activity_key
+            if _last_activity_key == activity_id:
+                _last_activity_key = None
+
+    @staticmethod
+    def _resolve_activity_by_trace(span: Any) -> dict[str, Any] | None:
+        """Resolve activity context from a span's trace_id (fallback path).
+
+        Mirrors LangGraph SDK WorkflowSpanProcessor.get_activity_context_by_trace.
+        """
+        context = getattr(span, "context", None) or getattr(span, "get_span_context", lambda: None)()
+        trace_id = getattr(context, "trace_id", 0)
+        if not trace_id:
+            return None
+        with _trace_lock:
+            activity_id = _trace_to_activity.get(trace_id)
+            if activity_id:
+                return _activity_contexts.get(activity_id)
+        return None
+
+    @staticmethod
+    def _resolve_single_activity() -> dict[str, Any] | None:
+        """Fallback: when exactly one activity is registered, return it.
+
+        Mirrors LangGraph SDK single-activity fallback for async environments
+        where trace_id fragments across asyncio.Task boundaries.
+        """
+        with _trace_lock:
+            if len(_activity_contexts) == 1:
+                return list(_activity_contexts.values())[0]
+        return None
 
     def record_otel_span(self, session_id: str | None, span: dict[str, Any]) -> None:
         """Store and forward one real OTel span."""
@@ -257,6 +343,13 @@ class WorkflowSpanProcessor:
             return False
         with self._lock:
             return session_id in self._aborted
+
+    def clear_aborted(self, session_id: str | None) -> None:
+        """Clear a previous stop marker before a new execution turn."""
+        if session_id is None:
+            return
+        with self._lock:
+            self._aborted.discard(session_id)
 
     # ─────────────────────────────────────────────────────────────
     # Span buffer (mirrors n8n session.spans[])

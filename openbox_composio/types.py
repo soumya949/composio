@@ -43,6 +43,36 @@ class GovernanceStage(StrEnum):
     MCP_BEFORE_TOOL_CALL = "mcp.before_tool_call"
     MCP_AFTER_TOOL_CALL = "mcp.after_tool_call"
     OUTPUT_BEFORE_RETURN = "output.before_return"
+    WORKFLOW_FAILED = "workflow.failed"
+
+
+@dataclass(slots=True)
+class PreScreenSummary:
+    """Serializable summary of a pre-screen verdict, reused by the first tool/model call.
+
+    Mirrors the TS SDK's preScreenSchema — holds ONLY serializable values,
+    never a live EvaluationResult, because the verdict SUMMARY is all the
+    first-call reuse path needs.
+    """
+
+    verdict: str
+    activity_id: str
+    redacted_input: str | None = None
+
+
+@dataclass(slots=True)
+class TurnIdentity:
+    """Per-invocation turn identity (mirrors ObTurn from the LangChain TS SDK).
+
+    Carries workflow_id/run_id for lifecycle correlation, a pre-screen summary
+    for first-call reuse, and a workflow_closed flag so afterAgent/afterSession
+    does not double-close a workflow a gate already closed.
+    """
+
+    workflow_id: str
+    run_id: str
+    pre_screen: PreScreenSummary | None = None
+    workflow_closed: bool = False
 
 
 @dataclass(slots=True)
@@ -68,6 +98,7 @@ class GovernanceEvent:
     parent_event_id: str | None = None
     workflow_id: str | None = None
     spans: list[dict[str, Any]] | None = None
+    redacted_input: str | None = None
 
     def to_payload(self) -> dict[str, Any]:
         """Return a JSON-serializable governance payload."""
@@ -89,6 +120,7 @@ class GovernanceEvent:
             "trace_id": self.trace_id,
             "parent_event_id": self.parent_event_id,
             "metadata": self.metadata,
+            "redacted_input": self.redacted_input,
         }
 
     def to_core_payload(self) -> dict[str, Any]:
@@ -144,8 +176,11 @@ class GovernanceEvent:
             .strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
         )
 
-        # status: "started" before, "completed" after (mirrors Airbyte _send_tool_completed)
-        status = "completed" if after else "started"
+        # status: "started" before, "completed" after, "failed" for workflow.failed
+        if stage_str in ("workflow.failed",):
+            status = "failed"
+        else:
+            status = "completed" if after else "started"
 
         wire_event_type = composio_stage_to_core_event_type(stage_str)
 
@@ -166,6 +201,10 @@ class GovernanceEvent:
             # ── Input / output ─────────────────────────────────────────────
             "activity_input": [self.input] if self.input else [],
             "activity_output": self.output,
+            # ── Redacted input (when guardrails redaction is applied) ───────
+            "redacted_input": self.redacted_input,
+            # ── Error (WorkflowFailed only) ────────────────────────────────
+            "error": self.metadata.get("error") if stage_str == "workflow.failed" else None,
             # ── Duration ───────────────────────────────────────────────────
             "duration_ms": self.latency_ms,
             # ── Composio context ───────────────────────────────────────────
@@ -185,7 +224,7 @@ class GovernanceEvent:
         }
 
         # Strip None values — but always keep these falsy fields
-        _always_keep = {"hook_trigger"}
+        _always_keep = {"hook_trigger", "error"}
         payload = {
             k: v for k, v in payload.items()
             if v is not None or k in _always_keep

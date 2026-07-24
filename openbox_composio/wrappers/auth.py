@@ -59,9 +59,9 @@ class GovernedAuthResource:
                 risk=risk,
                 input={"args": list(args), "kwargs": kwargs},
             )
-            self._governance.evaluate_and_enforce(event)
+            self._governance.enforce_gate(event)
             response = method(*args, **kwargs)
-            self._governance.evaluate(
+            self._governance.send_telemetry(
                 GovernanceEvent(
                     stage=GovernanceStage.AUTH_AFTER_USE,
                     event_type=f"{self._resource_name}.{method_name}.completed",
@@ -72,7 +72,6 @@ class GovernedAuthResource:
                     output=_safe_output(response),
                     parent_event_id=event.event_id,
                 ),
-                fire_and_forget=True,
             )
             return response
 

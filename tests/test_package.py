@@ -330,7 +330,7 @@ class RedactingGovernance:
     def __init__(self) -> None:
         self.events = []
 
-    def evaluate_and_enforce(self, event: GovernanceEvent) -> GovernanceResult:
+    def enforce_gate(self, event: GovernanceEvent, *, turn: Any = None, orphan_close: bool = False) -> GovernanceResult:
         self.events.append(event)
         return OpenBoxGovernanceAdapter._normalize_response(
             {

@@ -13,7 +13,7 @@ from openbox_composio.risk import (
     inspect_sandbox_payload,
     is_sandbox_tool,
 )
-from openbox_composio.types import GovernanceEvent, GovernanceStage
+from openbox_composio.types import GovernanceEvent, GovernanceStage, TurnIdentity
 from openbox_composio.output import _safe_output
 from openbox_composio.wrappers.session_tools import get_governed_session_tools
 
@@ -104,9 +104,9 @@ class GovernedSession:
             input={"toolkit": toolkit, **kwargs},
             parent_event_id=self._parent_event_id,
         )
-        self._governance.evaluate_and_enforce(event)
+        self._governance.enforce_gate(event)
         response = self._session.authorize(toolkit, **kwargs)
-        self._governance.evaluate(
+        self._governance.send_telemetry(
             GovernanceEvent(
                 stage=GovernanceStage.AUTH_AFTER_USE,
                 event_type="session.authorize.completed",
@@ -120,7 +120,6 @@ class GovernedSession:
                 output=_safe_output(response),
                 parent_event_id=event.event_id,
             ),
-            fire_and_forget=True,
         )
         return response
 
@@ -138,9 +137,9 @@ class GovernedSession:
             input={"args": list(args), **kwargs},
             parent_event_id=self._parent_event_id,
         )
-        self._governance.evaluate_and_enforce(event)
+        self._governance.enforce_gate(event)
         response = self._session.toolkits(*args, **kwargs)
-        self._governance.evaluate(
+        self._governance.send_telemetry(
             GovernanceEvent(
                 stage=GovernanceStage.TOOLS_DISCOVERED,
                 event_type="session.toolkits.completed",
@@ -154,7 +153,6 @@ class GovernedSession:
                 output=_safe_output(response),
                 parent_event_id=event.event_id,
             ),
-            fire_and_forget=True,
         )
         return response
 
@@ -181,9 +179,9 @@ class GovernedSession:
             input={"query": query, **kwargs},
             parent_event_id=self._parent_event_id,
         )
-        self._governance.evaluate_and_enforce(event)
+        self._governance.enforce_gate(event)
         response = self._session.search(query, **kwargs)
-        self._governance.evaluate(
+        self._governance.send_telemetry(
             GovernanceEvent(
                 stage=GovernanceStage.TOOLS_DISCOVERED,
                 event_type="session.search.completed",
@@ -196,7 +194,6 @@ class GovernedSession:
                 output=_safe_output(response),
                 parent_event_id=event.event_id,
             ),
-            fire_and_forget=True,
         )
         return response
 
@@ -213,9 +210,9 @@ class GovernedSession:
             input={"endpoint": endpoint, "method": method, **kwargs},
             parent_event_id=self._parent_event_id,
         )
-        self._governance.evaluate_and_enforce(event)
+        self._governance.enforce_gate(event, orphan_close=True)
         response = self._session.proxy_execute(endpoint, method, **kwargs)
-        self._governance.evaluate(
+        self._governance.send_telemetry(
             GovernanceEvent(
                 stage=GovernanceStage.TOOL_AFTER_EXECUTE,
                 event_type="session.proxy_execute.completed",
@@ -228,7 +225,6 @@ class GovernedSession:
                 output=_safe_output(response),
                 parent_event_id=event.event_id,
             ),
-            fire_and_forget=True,
         )
         return response
 
@@ -245,9 +241,9 @@ class GovernedSession:
             input=kwargs,
             parent_event_id=self._parent_event_id,
         )
-        self._governance.evaluate_and_enforce(event)
+        self._governance.enforce_gate(event)
         response = self._session.update(**kwargs)
-        self._governance.evaluate(
+        self._governance.send_telemetry(
             GovernanceEvent(
                 stage=GovernanceStage.SESSION_UPDATED,
                 event_type="session.update.completed",
@@ -260,7 +256,6 @@ class GovernedSession:
                 output=_safe_output(response),
                 parent_event_id=event.event_id,
             ),
-            fire_and_forget=True,
         )
         return response
 
@@ -277,9 +272,9 @@ class GovernedSession:
             input={},
             parent_event_id=self._parent_event_id,
         )
-        self._governance.evaluate_and_enforce(event)
+        self._governance.enforce_gate(event)
         response = self._session.delete()
-        self._governance.evaluate(
+        self._governance.send_telemetry(
             GovernanceEvent(
                 stage=GovernanceStage.SESSION_DELETED,
                 event_type="session.delete.completed",
@@ -292,7 +287,6 @@ class GovernedSession:
                 output=_safe_output(response),
                 parent_event_id=event.event_id,
             ),
-            fire_and_forget=True,
         )
         return response
 
@@ -336,7 +330,7 @@ class GovernedSession:
             parent_event_id=self._parent_event_id,
             workflow_id=self._workflow_id,
         )
-        self._governance.evaluate_and_enforce(event)
+        self._governance.enforce_gate(event, orphan_close=True)
 
         _t0 = time.perf_counter()
         activity_token = self._governance.trace_collector.begin_activity(
@@ -348,6 +342,7 @@ class GovernedSession:
             response = run_method()
         finally:
             self._governance.trace_collector.end_activity(activity_token)
+            self._governance.trace_collector.clear_activity(event.event_id)
         _latency_ms = (time.perf_counter() - _t0) * 1000
 
         # Collect real OTel spans produced during the tool call and submit
@@ -382,7 +377,7 @@ class GovernedSession:
             parent_event_id=event.event_id,
             workflow_id=self._workflow_id,
         )
-        self._governance.evaluate(after_event, sync_dispatch=True)
+        self._governance.send_telemetry(after_event)
 
         # Submit spans as hook events after the lifecycle event so OpenBox
         # can correlate them with the activity.
@@ -396,7 +391,7 @@ class GovernedSession:
         Mirrors n8n postExecute and Airbyte close() — seals the workflow
         so the dashboard shows the full lifecycle.
         """
-        self._governance.evaluate(
+        self._governance.send_telemetry(
             GovernanceEvent(
                 stage=GovernanceStage.SESSION_CLOSING,
                 event_type="session.close",
@@ -473,10 +468,9 @@ class GovernedSessions:
             input=payload,
             workflow_id=wf_id,
         )
-        # sync_dispatch ensures WorkflowStarted arrives at Core before any
+        # enforce_gate ensures WorkflowStarted arrives at Core before any
         # ActivityStarted events (mirrors n8n preExecute await).
-        result = self._governance.evaluate(event, sync_dispatch=True)
-        self._governance.enforce(result, session_id=None)
+        self._governance.enforce_gate(event)
 
         session = self._sessions.create(user_id=user_id, **kwargs)
         session_id = _extract_session_id(session)
@@ -505,14 +499,14 @@ class GovernedSessions:
             risk="low",
             input={"session_id": session_id, **kwargs},
         )
-        self._governance.evaluate_and_enforce(event)
+        self._governance.enforce_gate(event)
         session = self._sessions.use(session_id, **kwargs)
         user_id = kwargs.get("user_id")
         # Register session in span processor for reuse path too
         self._governance.trace_collector.register_session(
             session_id, workflow_type="ComposioSession"
         )
-        self._governance.evaluate(
+        self._governance.send_telemetry(
             GovernanceEvent(
                 stage=GovernanceStage.SESSION_CREATED,
                 event_type="session.used",
@@ -524,7 +518,6 @@ class GovernedSessions:
                 output={"session_id": session_id},
                 parent_event_id=event.event_id,
             ),
-            fire_and_forget=True,
         )
         return self._wrap_session(
             session,
@@ -544,7 +537,7 @@ class GovernedSessions:
             risk="critical",
             input={"session_id": session_id, **kwargs},
         )
-        self._governance.evaluate_and_enforce(event)
+        self._governance.enforce_gate(event)
         result = self._sessions.delete(session_id, **kwargs)
         # Clear session from span processor — mirrors n8n sessions.delete + abortedExecutions.delete
         self._governance.trace_collector.close_session(session_id)

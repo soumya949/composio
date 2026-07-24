@@ -20,7 +20,7 @@ def govern_output(
     parent_event_id: str | None = None,
 ) -> Any:
     """Evaluate output before returning it while preserving the original shape."""
-    result = governance.evaluate_and_enforce(
+    result = governance.enforce_gate(
         GovernanceEvent(
             stage=GovernanceStage.OUTPUT_BEFORE_RETURN,
             event_type=event_type,
