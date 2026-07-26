@@ -18,6 +18,8 @@ def govern_output(
     session_id: str | None = None,
     tool_slug: str | None = None,
     parent_event_id: str | None = None,
+    workflow_id: str | None = None,
+    trace_id: str | None = None,
 ) -> Any:
     """Evaluate output before returning it while preserving the original shape."""
     result = governance.enforce_gate(
@@ -32,6 +34,8 @@ def govern_output(
             risk="low",
             output=_safe_output(output),
             parent_event_id=parent_event_id,
+            workflow_id=workflow_id,
+            trace_id=trace_id,
         )
     )
     if result.guardrails_result and result.guardrails_result.redacted_input is not None:

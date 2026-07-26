@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import threading
 import time
+import uuid as _uuid
 from collections.abc import Callable
 from typing import Any
 
@@ -69,6 +71,8 @@ class GovernedTools:
 
     def execute(self, slug: str, arguments: dict[str, Any], **kwargs: Any) -> Any:
         """Govern direct tool execution."""
+        import uuid as _uuid
+
         user_id = kwargs.get("user_id")
         before_stage = (
             GovernanceStage.SANDBOX_BEFORE_EXECUTE
@@ -87,6 +91,49 @@ class GovernedTools:
             input_payload["meta_tool_analysis"] = meta_details
         elif is_sandbox_tool(slug):
             input_payload["sandbox_analysis"] = inspect_sandbox_payload(slug, arguments)
+
+        # Generate per-tool-call workflow identity (mirrors TS SDK mintTurnIdentity)
+        wf_id = str(_uuid.uuid4())
+        run_id = str(_uuid.uuid4())
+        turn = TurnIdentity(workflow_id=wf_id, run_id=run_id)
+
+        # 1. WorkflowStarted (telemetry)
+        self._governance.send_telemetry(
+            GovernanceEvent(
+                stage=GovernanceStage.SESSION_CREATING,
+                event_type="workflow.started",
+                user_id=user_id,
+                workspace_id=self._workspace_id,
+                tool_slug=slug,
+                intent=intent,
+                risk=risk,
+                input=input_payload,
+                workflow_id=wf_id,
+                trace_id=run_id,
+            ),
+            turn=turn,
+            sync_dispatch=True,
+        )
+
+        # 2. SignalReceived (enforce)
+        self._governance.enforce_gate(
+            GovernanceEvent(
+                stage=GovernanceStage.SIGNAL_RECEIVED,
+                event_type="signal.received",
+                user_id=user_id,
+                workspace_id=self._workspace_id,
+                tool_slug=slug,
+                intent=intent,
+                risk=risk,
+                input=input_payload,
+                signal_name="tool_call",
+                workflow_id=wf_id,
+                trace_id=run_id,
+            ),
+            turn=turn,
+        )
+
+        # 3. ActivityStarted (enforce)
         event = GovernanceEvent(
             stage=before_stage,
             event_type="tools.execute",
@@ -96,14 +143,16 @@ class GovernedTools:
             intent=intent,
             risk=risk,
             input=input_payload,
+            workflow_id=wf_id,
+            trace_id=run_id,
         )
-        self._governance.enforce_gate(event, orphan_close=True)
+        self._governance.enforce_gate(event, turn=turn, orphan_close=True)
 
+        # 4. Execute tool inside activity scope for OTel span correlation
         _t0 = time.perf_counter()
-        # Correlate real OTel spans with this governed activity (no session_id available here)
         activity_token = self._governance.trace_collector.begin_activity(
             None,
-            None,
+            wf_id,
             event.event_id,
         )
         try:
@@ -114,11 +163,11 @@ class GovernedTools:
         _latency_ms = (time.perf_counter() - _t0) * 1000
 
         # Collect real OTel spans and submit as separate hook events.
-        # OpenBox Core rejects spans embedded in lifecycle events.
         import json as _json
         collected_spans = self._governance.trace_collector.get_spans(None, event.event_id) or []
         collected_spans = _json.loads(_json.dumps(collected_spans, default=str))
 
+        # 5. ActivityCompleted (telemetry)
         after_event = GovernanceEvent(
             stage=after_stage,
             event_type="tools.executed",
@@ -131,11 +180,45 @@ class GovernedTools:
             output=_safe_output(response),
             latency_ms=round(_latency_ms, 2),
             parent_event_id=event.event_id,
+            workflow_id=wf_id,
+            trace_id=run_id,
         )
-        self._governance.send_telemetry(after_event)
 
+        # Submit spans before terminal lifecycle events so OpenBox renders them
+        # under the activity before ActivityCompleted/WorkflowCompleted arrive.
+        # Use after_event so to_hook_payload resolves activity_id from
+        # after_event.parent_event_id (= event.event_id), matching the spans.
         if collected_spans:
-            self._governance.submit_hook_spans(after_event, collected_spans)
+            self._governance.submit_hook_spans(
+                after_event,
+                collected_spans,
+                sync_dispatch=True,
+            )
+
+        self._governance.send_telemetry(after_event, turn=turn, sync_dispatch=True)
+
+        # 6. WorkflowCompleted (telemetry)
+        if not turn.workflow_closed:
+            turn.workflow_closed = True
+            self._governance.send_telemetry(
+                GovernanceEvent(
+                    stage=GovernanceStage.SESSION_CLOSING,
+                    event_type="workflow.completed",
+                    user_id=user_id,
+                    workspace_id=self._workspace_id,
+                    tool_slug=slug,
+                    intent=intent,
+                    risk=risk,
+                    input={"slug": slug, "arguments": arguments},
+                    output={"status": "completed", "result": _safe_output(response)},
+                    latency_ms=round(_latency_ms, 2),
+                    workflow_id=wf_id,
+                    trace_id=run_id,
+                ),
+                turn=turn,
+                sync_dispatch=True,
+            )
+
         return govern_output(
             response,
             governance=self._governance,
@@ -144,6 +227,8 @@ class GovernedTools:
             user_id=user_id,
             tool_slug=slug,
             parent_event_id=after_event.event_id,
+            workflow_id=wf_id,
+            trace_id=run_id,
         )
 
     def proxy(
@@ -153,31 +238,103 @@ class GovernedTools:
         **kwargs: Any,
     ) -> Any:
         """Govern direct proxy execution to a connected service."""
+        import uuid as _uuid
+
         user_id = kwargs.get("user_id")
+        intent = "external_api"
+        risk = "high"
+        input_payload = {"endpoint": endpoint, "method": method, **kwargs}
+
+        wf_id = str(_uuid.uuid4())
+        run_id = str(_uuid.uuid4())
+        turn = TurnIdentity(workflow_id=wf_id, run_id=run_id)
+
+        # 1. WorkflowStarted (telemetry)
+        self._governance.send_telemetry(
+            GovernanceEvent(
+                stage=GovernanceStage.SESSION_CREATING,
+                event_type="workflow.started",
+                user_id=user_id,
+                workspace_id=self._workspace_id,
+                intent=intent,
+                risk=risk,
+                input=input_payload,
+                workflow_id=wf_id,
+                trace_id=run_id,
+            ),
+            turn=turn,
+            sync_dispatch=True,
+        )
+
+        # 2. SignalReceived (enforce)
+        self._governance.enforce_gate(
+            GovernanceEvent(
+                stage=GovernanceStage.SIGNAL_RECEIVED,
+                event_type="signal.received",
+                user_id=user_id,
+                workspace_id=self._workspace_id,
+                intent=intent,
+                risk=risk,
+                input=input_payload,
+                signal_name="proxy_call",
+                workflow_id=wf_id,
+                trace_id=run_id,
+            ),
+            turn=turn,
+        )
+
+        # 3. ActivityStarted (enforce)
         event = GovernanceEvent(
             stage=GovernanceStage.TOOL_BEFORE_EXECUTE,
             event_type="tools.proxy",
             user_id=user_id,
             workspace_id=self._workspace_id,
-            intent="external_api",
-            risk="high",
-            input={"endpoint": endpoint, "method": method, **kwargs},
+            intent=intent,
+            risk=risk,
+            input=input_payload,
+            workflow_id=wf_id,
+            trace_id=run_id,
         )
-        self._governance.enforce_gate(event, orphan_close=True)
+        self._governance.enforce_gate(event, turn=turn, orphan_close=True)
 
+        # 4. Execute
         response = self._tools.proxy(endpoint, method, **kwargs)
+
+        # 5. ActivityCompleted (telemetry)
         after_event = GovernanceEvent(
             stage=GovernanceStage.TOOL_AFTER_EXECUTE,
             event_type="tools.proxy.completed",
             user_id=user_id,
             workspace_id=self._workspace_id,
-            intent="external_api",
-            risk="high",
-            input={"endpoint": endpoint, "method": method, **kwargs},
+            intent=intent,
+            risk=risk,
+            input=input_payload,
             output=_safe_output(response),
             parent_event_id=event.event_id,
+            workflow_id=wf_id,
+            trace_id=run_id,
         )
-        self._governance.send_telemetry(after_event)
+        self._governance.send_telemetry(after_event, turn=turn, sync_dispatch=True)
+
+        # 6. WorkflowCompleted (telemetry)
+        if not turn.workflow_closed:
+            turn.workflow_closed = True
+            self._governance.send_telemetry(
+                GovernanceEvent(
+                    stage=GovernanceStage.SESSION_CLOSING,
+                    event_type="workflow.completed",
+                    user_id=user_id,
+                    workspace_id=self._workspace_id,
+                    intent=intent,
+                    risk=risk,
+                    input=input_payload,
+                    output={"status": "completed", "result": _safe_output(response)},
+                    workflow_id=wf_id,
+                    trace_id=run_id,
+                ),
+                turn=turn,
+                sync_dispatch=True,
+            )
         return govern_output(
             response,
             governance=self._governance,
@@ -185,7 +342,14 @@ class GovernedTools:
             workspace_id=self._workspace_id,
             user_id=user_id,
             parent_event_id=after_event.event_id,
+            workflow_id=wf_id,
+            trace_id=run_id,
         )
+
+
+# Thread-local store for sharing TurnIdentity between before/after modifiers
+_modifier_turn_ctx: dict[int, dict[str, Any]] = {}
+_modifier_lock = threading.Lock()
 
 
 def emit_after_modifier_event(
@@ -198,6 +362,16 @@ def emit_after_modifier_event(
     payload: Any,
 ) -> Any:
     intent, risk = classify_tool_action(slug, arguments)
+
+    # Retrieve turn context stashed by the before modifier
+    tid = threading.get_ident()
+    with _modifier_lock:
+        ctx = _modifier_turn_ctx.pop(tid, None)
+    wf_id = ctx["wf_id"] if ctx else None
+    run_id = ctx["run_id"] if ctx else None
+    turn = ctx["turn"] if ctx else None
+    parent_event_id = ctx["event_id"] if ctx else None
+
     event = GovernanceEvent(
         stage=(
             GovernanceStage.SANDBOX_AFTER_EXECUTE
@@ -212,8 +386,33 @@ def emit_after_modifier_event(
         risk=risk,
         input={"arguments": arguments},
         output=_safe_output(payload),
+        parent_event_id=parent_event_id,
+        workflow_id=wf_id,
+        trace_id=run_id,
     )
-    governance.send_telemetry(event)
+    governance.send_telemetry(event, turn=turn, sync_dispatch=True)
+
+    # WorkflowCompleted (telemetry) — close the workflow for this tool call
+    if turn and not turn.workflow_closed:
+        turn.workflow_closed = True
+        governance.send_telemetry(
+            GovernanceEvent(
+                stage=GovernanceStage.SESSION_CLOSING,
+                event_type="workflow.completed",
+                user_id=user_id,
+                workspace_id=workspace_id,
+                tool_slug=slug,
+                intent=intent,
+                risk=risk,
+                input={"arguments": arguments},
+                output={"status": "completed", "result": _safe_output(payload)},
+                workflow_id=wf_id,
+                trace_id=run_id,
+            ),
+            turn=turn,
+            sync_dispatch=True,
+        )
+
     return govern_output(
         payload,
         governance=governance,
@@ -222,6 +421,8 @@ def emit_after_modifier_event(
         user_id=user_id,
         tool_slug=slug,
         parent_event_id=event.event_id,
+        workflow_id=wf_id,
+        trace_id=run_id,
     )
 
 
@@ -241,23 +442,78 @@ def compose_governance_modifiers(
         slug = tool
         arguments = params.get("arguments", {}) if isinstance(params, dict) else {}
         intent, risk = classify_tool_action(slug, arguments)
-        governance.enforce_gate(
+        input_payload = {"tool": tool, "toolkit": toolkit, "arguments": arguments}
+
+        # Generate per-tool-call workflow identity
+        wf_id = str(_uuid.uuid4())
+        run_id = str(_uuid.uuid4())
+        turn = TurnIdentity(workflow_id=wf_id, run_id=run_id)
+
+        # 1. WorkflowStarted (telemetry)
+        governance.send_telemetry(
             GovernanceEvent(
-                stage=(
-                    GovernanceStage.SANDBOX_BEFORE_EXECUTE
-                    if is_sandbox_tool(slug)
-                    else GovernanceStage.TOOL_BEFORE_EXECUTE
-                ),
-                event_type="modifier.before_execute",
+                stage=GovernanceStage.SESSION_CREATING,
+                event_type="workflow.started",
                 user_id=user_id,
                 workspace_id=workspace_id,
                 tool_slug=slug,
                 intent=intent,
                 risk=risk,
-                input={"tool": tool, "toolkit": toolkit, "arguments": arguments},
+                input=input_payload,
+                workflow_id=wf_id,
+                trace_id=run_id,
             ),
-            orphan_close=True,
+            turn=turn,
+            sync_dispatch=True,
         )
+
+        # 2. SignalReceived (enforce)
+        governance.enforce_gate(
+            GovernanceEvent(
+                stage=GovernanceStage.SIGNAL_RECEIVED,
+                event_type="signal.received",
+                user_id=user_id,
+                workspace_id=workspace_id,
+                tool_slug=slug,
+                intent=intent,
+                risk=risk,
+                input=input_payload,
+                signal_name="tool_call",
+                workflow_id=wf_id,
+                trace_id=run_id,
+            ),
+            turn=turn,
+        )
+
+        # 3. ActivityStarted (enforce)
+        event = GovernanceEvent(
+            stage=(
+                GovernanceStage.SANDBOX_BEFORE_EXECUTE
+                if is_sandbox_tool(slug)
+                else GovernanceStage.TOOL_BEFORE_EXECUTE
+            ),
+            event_type="modifier.before_execute",
+            user_id=user_id,
+            workspace_id=workspace_id,
+            tool_slug=slug,
+            intent=intent,
+            risk=risk,
+            input=input_payload,
+            workflow_id=wf_id,
+            trace_id=run_id,
+        )
+        governance.enforce_gate(event, turn=turn, orphan_close=True)
+
+        # Stash turn context for the after modifier
+        tid = threading.get_ident()
+        with _modifier_lock:
+            _modifier_turn_ctx[tid] = {
+                "wf_id": wf_id,
+                "run_id": run_id,
+                "turn": turn,
+                "event_id": event.event_id,
+            }
+
         return params
 
     def after(tool: str, toolkit: str, response: Any) -> Any:

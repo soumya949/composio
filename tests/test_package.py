@@ -163,8 +163,11 @@ def test_tools_execute_records_before_and_after_events() -> None:
     assert response == {"ok": True}
     assert composio.tools.execute_called_with["slug"] == "GITHUB_CREATE_ISSUE"
     assert [event.stage for event in sdk.governance.events] == [
+        "session.creating",
+        "signal.received",
         "tool.before_execute",
         "tool.after_execute",
+        "session.closing",
         "output.before_return",
     ]
 
@@ -202,8 +205,11 @@ def test_sandbox_tool_uses_sandbox_stages() -> None:
     sdk.tools.execute("COMPOSIO_REMOTE_BASH_TOOL", {"cmd": "ls"})
 
     assert [event.stage for event in sdk.governance.events] == [
+        "session.creating",
+        "signal.received",
         "sandbox.before_execute",
         "sandbox.after_execute",
+        "session.closing",
         "output.before_return",
     ]
 
@@ -271,7 +277,7 @@ def test_audit_log_serializes_recorded_events() -> None:
     sdk.tools.execute("GITHUB_GET_REPO", {"repo": "openbox"})
 
     audit_log = sdk.audit_log()
-    assert audit_log[0]["stage"] == "tool.before_execute"
+    assert audit_log[0]["stage"] == "session.creating"
     assert audit_log[-1]["stage"] == "output.before_return"
     assert audit_log[0]["trace_id"] == audit_log[-1]["trace_id"]
 

@@ -19,11 +19,13 @@ _BEFORE_STAGES = frozenset({
     "trigger.before_create",
     "mcp.before_tool_call",
     "output.before_return",
+    "signal.received",
 })
 
 _AFTER_STAGES = frozenset({
     "session.updated",
     "session.deleted",
+    "session.closing",
     "tools.discovered",
     "tool.after_execute",
     "auth.after_use",
@@ -51,7 +53,7 @@ def composio_stage_to_core_event_type(stage: str) -> str:
         return CORE_WORKFLOW_STARTED
     if stage == "session.closing":
         return CORE_WORKFLOW_COMPLETED
-    if stage == "trigger.received":
+    if stage in ("trigger.received", "signal.received"):
         return CORE_SIGNAL_RECEIVED
     if stage in _FAILED_STAGES:
         return CORE_WORKFLOW_FAILED

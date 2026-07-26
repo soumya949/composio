@@ -43,6 +43,7 @@ class GovernanceStage(StrEnum):
     MCP_BEFORE_TOOL_CALL = "mcp.before_tool_call"
     MCP_AFTER_TOOL_CALL = "mcp.after_tool_call"
     OUTPUT_BEFORE_RETURN = "output.before_return"
+    SIGNAL_RECEIVED = "signal.received"
     WORKFLOW_FAILED = "workflow.failed"
 
 
@@ -99,6 +100,7 @@ class GovernanceEvent:
     workflow_id: str | None = None
     spans: list[dict[str, Any]] | None = None
     redacted_input: str | None = None
+    signal_name: str | None = None
 
     def to_payload(self) -> dict[str, Any]:
         """Return a JSON-serializable governance payload."""
@@ -121,6 +123,7 @@ class GovernanceEvent:
             "parent_event_id": self.parent_event_id,
             "metadata": self.metadata,
             "redacted_input": self.redacted_input,
+            "signal_name": self.signal_name,
         }
 
     def to_core_payload(self) -> dict[str, Any]:
@@ -222,6 +225,21 @@ class GovernanceEvent:
             "composio_event_type": self.event_type,
             "composio_stage": stage_str,
         }
+
+        # Signal events: use signal_name instead of activity fields
+        if stage_str == "signal.received":
+            payload["signal_name"] = self.signal_name or self.event_type
+            payload["signal_args"] = [self.input] if self.input else []
+            for _k in ("activity_id", "activity_type", "activity_input", "activity_output", "status", "duration_ms"):
+                payload.pop(_k, None)
+
+        # Workflow-level events (WorkflowStarted/Completed/Failed): strip
+        # activity fields — mirrors TS SDK buildWorkflowStarted/Completed/Failed
+        # which do NOT include activity_id, activity_type, etc.  Including them
+        # causes Core to treat the workflow event as a duplicate ActivityStarted.
+        if is_workflow_stage(stage_str):
+            for _k in ("activity_id", "activity_type", "activity_input", "activity_output", "status", "duration_ms", "hook_trigger"):
+                payload.pop(_k, None)
 
         # Strip None values — but always keep these falsy fields
         _always_keep = {"hook_trigger", "error"}

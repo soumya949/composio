@@ -162,6 +162,7 @@ class OpenBoxGovernanceAdapter:
             GovernanceDecision.HALT,
         ):
             error_info = _to_error_info_from_result(result)
+            self._close_workflow(event, turn, error_info)
             if orphan_close:
                 self._send_orphan_completion(event, turn, error_info)
 
@@ -173,6 +174,7 @@ class OpenBoxGovernanceAdapter:
         event: GovernanceEvent,
         *,
         turn: TurnIdentity | None = None,
+        sync_dispatch: bool = False,
     ) -> GovernanceResult | None:
         """Best-effort telemetry send (mirrors TS SDK sendTelemetry).
 
@@ -180,10 +182,16 @@ class OpenBoxGovernanceAdapter:
         GovernanceResult (so a caller can stash/inspect a verdict) or None on
         any evaluate-level failure (network/API, malformed body).
 
+        When ``sync_dispatch=True`` the HTTP call is made synchronously (blocking)
+        so the event arrives at Core before the response returns — used for
+        WorkflowStarted/Completed lifecycle events that must be durable.
+
         A telemetry-only BLOCK/HALT/REQUIRE_APPROVAL verdict is returned for
         the caller to stash/log — never thrown after work ran.
         """
         try:
+            if sync_dispatch:
+                return self.evaluate(event, sync_dispatch=True)
             return self.evaluate(event, fire_and_forget=True)
         except Exception:
             return None
@@ -217,6 +225,29 @@ class OpenBoxGovernanceAdapter:
         self._enrich_event(failed_event)
         try:
             _sync_post_event(self.config, failed_event, self.trace_collector, timeout=5.0)
+        except Exception:
+            pass
+
+        completed_event = GovernanceEvent(
+            stage=GovernanceStage.SESSION_CLOSING,
+            event_type="workflow.completed",
+            session_id=event.session_id,
+            user_id=event.user_id,
+            workspace_id=event.workspace_id,
+            toolkit=event.toolkit,
+            tool_slug=event.tool_slug,
+            intent=event.intent,
+            risk=event.risk,
+            input=event.input,
+            output={"status": "completed", "blocked": True, "error": error},
+            parent_event_id=event.event_id,
+            workflow_id=turn.workflow_id if turn else event.workflow_id,
+            trace_id=turn.run_id if turn else event.trace_id,
+            metadata={"error": error, **event.metadata},
+        )
+        self._enrich_event(completed_event)
+        try:
+            _sync_post_event(self.config, completed_event, self.trace_collector, timeout=5.0)
         except Exception:
             pass
 
@@ -408,6 +439,8 @@ class OpenBoxGovernanceAdapter:
         self,
         event: GovernanceEvent,
         spans: list[dict[str, Any]],
+        *,
+        sync_dispatch: bool = False,
     ) -> None:
         """Send started and completed records as stage-specific hook events."""
         if not spans or self._client is None:
@@ -430,6 +463,9 @@ class OpenBoxGovernanceAdapter:
                       f"activity_id={payload.get('activity_id')}")
 
         if not payloads:
+            return
+        if sync_dispatch:
+            _sync_post_hook_sequence(self.config, payloads, self.trace_collector)
             return
         import threading
         thread = threading.Thread(
@@ -467,6 +503,7 @@ class OpenBoxGovernanceAdapter:
             GovernanceDecision.HALT,
         ):
             error_info = _to_error_info_from_result(result)
+            self._close_workflow(event, turn, error_info)
             if orphan_close:
                 self._send_orphan_completion(event, turn, error_info)
 

@@ -118,7 +118,7 @@ class WorkflowRunner:
                     redirect_url = results[toolkit].get("redirect_url")
                 raise ConnectionPendingError(toolkit, redirect_url) from exc
             raise
-        # Session stays live — WorkflowCompleted is only sent on explicit end_session.
+        # WorkflowCompleted is now sent per-tool-call by the SDK itself.
         audit = _safe_json(self.sdk.audit_log()[before_count:])
         return {
             "session_id": _extract_session_id(session),
@@ -130,11 +130,11 @@ class WorkflowRunner:
         }
 
     def end_session(self, session_id: str) -> dict[str, Any]:
-        """Explicitly close a governed session — sends WorkflowCompleted to OpenBox.
+        """Explicitly close a governed session.
 
-        This is the ONLY place WorkflowCompleted is sent. The session stays live
-        across multiple tool executions and workflow runs until the user explicitly
-        terminates it.
+        WorkflowCompleted is now sent per-tool-call by the SDK. This method
+        performs session-level cleanup and removes the session from the
+        in-memory store.
         """
         session = self._get_session(session_id)
         before_count = len(self.sdk.audit_log())
@@ -165,7 +165,7 @@ class WorkflowRunner:
         agent = create_react_agent(model=model, tools=tools)
         response = agent.invoke({"messages": [{"role": "user", "content": prompt}]})
 
-        # Session stays live — WorkflowCompleted is only sent on explicit end_session.
+        # WorkflowCompleted is now sent per-tool-call by the SDK itself.
 
         messages: list[dict[str, Any]] = []
         for msg in response.get("messages", []):
