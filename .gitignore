@@ -6,3 +6,11 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+
+# Vendored reference SDKs (installed via pip, not tracked in this repo)
+openbox-langgraph-sdk-python-main/
+openbox-langchain-sdk-ts-main/
+
+# Debug / output artifacts
+*.txt
+!tests/*.txt
